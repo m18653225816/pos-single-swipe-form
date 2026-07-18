@@ -74,6 +74,7 @@ IDLE_MODES = (
     ("60", "该机 ≥2 个月未消费"),
 )
 
+# 与 pos-form-system docs/14-status-labels.md 对齐（align 分支）
 STATUS_LABELS = {
     "ready": "可刷",
     "repaid": "已还",
