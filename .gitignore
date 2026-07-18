@@ -9,6 +9,8 @@ venv/
 *.exe
 .DS_Store
 Thumbs.db
+logs/
+*.log
 
 PosSingleSwipeForm.spec
 

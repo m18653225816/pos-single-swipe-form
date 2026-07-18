@@ -4,12 +4,16 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import sys
 import threading
+import traceback
 import tkinter as tk
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any
@@ -33,11 +37,75 @@ STATUS_LABELS = {
     "swiped": "已刷",
 }
 
+# 当前会话日志路径（每次启动新建一个文件）
+SESSION_LOG_PATH: Path | None = None
+logger = logging.getLogger("pos_single_swipe")
+
 
 def app_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
+
+
+def logs_dir() -> Path:
+    path = app_dir() / "logs"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def setup_logging() -> Path:
+    """每次启动写一份独立日志，并同步写 latest.log 方便查看。"""
+    global SESSION_LOG_PATH
+    logs = logs_dir()
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    session_path = logs / f"session-{stamp}.log"
+    latest_path = logs / "latest.log"
+
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.setLevel(logging.DEBUG)
+
+    fmt = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
+    session_handler = logging.FileHandler(session_path, encoding="utf-8")
+    session_handler.setLevel(logging.DEBUG)
+    session_handler.setFormatter(fmt)
+    root.addHandler(session_handler)
+
+    latest_handler = logging.FileHandler(latest_path, mode="w", encoding="utf-8")
+    latest_handler.setLevel(logging.DEBUG)
+    latest_handler.setFormatter(fmt)
+    root.addHandler(latest_handler)
+
+    console = logging.StreamHandler(sys.stderr)
+    console.setLevel(logging.INFO)
+    console.setFormatter(fmt)
+    root.addHandler(console)
+
+    SESSION_LOG_PATH = session_path
+    logger.info("==== 会话开始 ====")
+    logger.info("日志文件: %s", session_path)
+    logger.info("快捷查看: %s", latest_path)
+    logger.info("工作目录: %s", app_dir())
+    logger.info("Python: %s", sys.version.replace("\n", " "))
+    logger.info("frozen=%s", getattr(sys, "frozen", False))
+    return session_path
+
+
+def open_path_in_explorer(path: Path) -> None:
+    """Windows 下打开文件/目录。"""
+    try:
+        if path.is_file():
+            os.startfile(str(path))  # type: ignore[attr-defined]
+        else:
+            os.startfile(str(path if path.is_dir() else path.parent))  # type: ignore[attr-defined]
+    except OSError as exc:
+        logger.exception("打开路径失败: %s", path)
+        raise RuntimeError(f"无法打开：{path}\n{exc}") from exc
 
 
 def _read_first_line(path: Path, fallback: str = "") -> str:
@@ -104,10 +172,18 @@ class ApiClient:
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        body_preview = ""
+        if body is not None:
+            try:
+                body_preview = json.dumps(body, ensure_ascii=False)
+            except (TypeError, ValueError):
+                body_preview = str(body)
+        logger.info("API → %s %s body=%s", method, url, body_preview or "-")
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8")
+                logger.debug("API ← %s %s status=%s bytes=%s", method, path, resp.status, len(raw))
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as exc:
             detail = ""
@@ -115,10 +191,15 @@ class ApiClient:
                 payload = json.loads(exc.read().decode("utf-8"))
                 detail = payload.get("detail") or payload.get("message") or str(payload)
             except Exception:
-                detail = exc.reason
+                detail = str(exc.reason)
+            logger.error("API HTTP 错误 %s %s → %s: %s", method, path, exc.code, detail)
             raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
+            logger.error("API 连接失败 %s %s → %s", method, url, exc.reason)
             raise RuntimeError(f"无法连接 API：{exc.reason}") from exc
+        except Exception:
+            logger.exception("API 请求异常 %s %s", method, url)
+            raise
 
 
 class SingleSwipeApp(tk.Tk):
@@ -156,6 +237,13 @@ class SingleSwipeApp(tk.Tk):
         self.summary_var = tk.StringVar(value="未选中卡片")
         self.auto_refresh_var = tk.IntVar(value=int(self.config_data.get("auto_refresh_sec") or 0))
 
+        logger.info(
+            "启动 UI v%s title=%s api=%s last_pos=%s",
+            self.app_version,
+            self.title(),
+            self.api.base_url,
+            self.selected_pos_id,
+        )
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(80, self.refresh_all)
@@ -191,6 +279,7 @@ class SingleSwipeApp(tk.Tk):
         self.api_entry.pack(side="left", padx=(6, 6))
         ttk.Button(top, text="刷新 F5", command=self.refresh_all).pack(side="left")
         ttk.Button(top, text="保存配置", command=self._save_prefs_clicked).pack(side="left", padx=(6, 0))
+        ttk.Button(top, text="打开日志", command=self._open_log_clicked).pack(side="left", padx=(6, 0))
         ttk.Label(top, text="自动刷新").pack(side="left", padx=(12, 4))
         auto = ttk.Combobox(
             top,
@@ -310,10 +399,24 @@ class SingleSwipeApp(tk.Tk):
     def _save_prefs_clicked(self) -> None:
         self._apply_api_url()
         self._persist_prefs()
+        logger.info("配置已保存 path=%s api=%s", config_path(), self.api.base_url)
         messagebox.showinfo("配置", f"已保存到\n{config_path()}", parent=self)
 
+    def _open_log_clicked(self) -> None:
+        path = SESSION_LOG_PATH or (logs_dir() / "latest.log")
+        logger.info("用户打开日志: %s", path)
+        try:
+            if path.is_file():
+                open_path_in_explorer(path)
+            else:
+                open_path_in_explorer(logs_dir())
+        except RuntimeError as exc:
+            messagebox.showerror("打开日志失败", str(exc), parent=self)
+
     def _on_close(self) -> None:
+        logger.info("窗口关闭，保存偏好")
         self._persist_prefs()
+        logger.info("==== 会话结束 ====")
         self.destroy()
 
     def _on_auto_refresh_changed(self, label: str) -> None:
@@ -356,6 +459,7 @@ class SingleSwipeApp(tk.Tk):
             return
         self._apply_api_url()
         self.status_var.set("连接中…")
+        logger.info("刷新连接 api=%s", self.api.base_url)
 
         def work() -> None:
             try:
@@ -364,6 +468,7 @@ class SingleSwipeApp(tk.Tk):
                 self.after(0, lambda v=version, p=pos_list: self._on_refresh_ok(v, p))
             except Exception as exc:
                 msg = str(exc)
+                logger.error("刷新失败: %s\n%s", msg, traceback.format_exc())
                 self.after(0, lambda m=msg: self._on_refresh_fail(m))
 
         threading.Thread(target=work, daemon=True).start()
@@ -379,6 +484,14 @@ class SingleSwipeApp(tk.Tk):
         if api_summary:
             status = f"{status} · {api_summary}"
         self.status_var.set(status)
+        logger.info(
+            "连接成功 name=%s version=%s port=%s pos_count=%s summary=%s",
+            name,
+            ver,
+            port,
+            len(self.pos_machines),
+            api_summary or "-",
+        )
 
         labels: list[str] = []
         self._pos_by_label = {}
@@ -406,6 +519,7 @@ class SingleSwipeApp(tk.Tk):
     def _on_refresh_fail(self, message: str) -> None:
         self._connected = False
         self.status_var.set(f"未连接 · {message}")
+        logger.warning("连接失败展示: %s", message)
         self.pos_machines = []
         self.cards = []
         self.pos_combo["values"] = []
@@ -421,6 +535,7 @@ class SingleSwipeApp(tk.Tk):
             return
         self.selected_pos_id = pos_id
         self.selected_bill_id = None
+        logger.info("选择 POS id=%s label=%s", pos_id, label)
         pos = next((p for p in self.pos_machines if int(p["id"]) == pos_id), None)
         if pos:
             brand = pos.get("brand") or "-"
@@ -434,6 +549,7 @@ class SingleSwipeApp(tk.Tk):
         if self.selected_pos_id is None or self.busy:
             return
         pos_id = self.selected_pos_id
+        logger.info("加载看板 pos_id=%s restore_bill_id=%s", pos_id, restore_bill_id)
 
         def work() -> None:
             try:
@@ -441,6 +557,7 @@ class SingleSwipeApp(tk.Tk):
                 self.after(0, lambda d=data, b=restore_bill_id: self._on_dashboard(d, b))
             except Exception as exc:
                 msg = str(exc)
+                logger.error("加载看板失败: %s\n%s", msg, traceback.format_exc())
                 self.after(0, lambda m=msg: messagebox.showerror("加载失败", m, parent=self))
 
         threading.Thread(target=work, daemon=True).start()
@@ -453,6 +570,12 @@ class SingleSwipeApp(tk.Tk):
         self.cards = cards
         stats = data.get("stats") or {}
         ready = stats.get("ready", sum(1 for c in cards if c.get("status") == "ready"))
+        logger.info(
+            "看板已加载 cards=%s ready=%s stats=%s",
+            len(cards),
+            ready,
+            {k: stats.get(k) for k in ("ready", "repaid", "swiped", "total") if k in stats} or stats,
+        )
         pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
         if pos:
             brand = pos.get("brand") or "-"
@@ -617,6 +740,7 @@ class SingleSwipeApp(tk.Tk):
 
         self._set_result_title(f"② 检索结果 · 命中 {len(matched)} 张（库内 {len(self.cards)}）")
         self.summary_var.set(f"命中 {len(matched)} 张 · 点选一行后确认记消费")
+        logger.debug("检索 q=%r matched=%s cards=%s", query, len(matched), len(self.cards))
 
         # 恢复或自动选中
         target = self.selected_bill_id
@@ -742,6 +866,15 @@ class SingleSwipeApp(tk.Tk):
 
         bill_id = int(card["bill_id"])
         pos_id = int(self.selected_pos_id)
+        logger.info(
+            "提交记消费 bill_id=%s pos_id=%s card=%s bank=%s person=%s status=%s",
+            bill_id,
+            pos_id,
+            card.get("card_name"),
+            card.get("bank_name"),
+            card.get("person_name"),
+            card.get("status"),
+        )
         self._set_busy(True)
         self.status_var.set("提交中…")
 
@@ -755,6 +888,7 @@ class SingleSwipeApp(tk.Tk):
                 self.after(0, lambda r=result, c=card: self._on_submit_ok(r, c))
             except Exception as exc:
                 msg = str(exc)
+                logger.error("提交失败: %s\n%s", msg, traceback.format_exc())
                 self.after(0, lambda m=msg: self._on_submit_fail(m))
 
         threading.Thread(target=work, daemon=True).start()
@@ -784,12 +918,27 @@ class SingleSwipeApp(tk.Tk):
         title = "确认记消费"
         if status in ("repaid", "swiped"):
             title = "确认记消费（需特别确认）"
-        return messagebox.askokcancel(title, "\n".join(lines), parent=self, default=messagebox.CANCEL)
+        ok = messagebox.askokcancel(title, "\n".join(lines), parent=self, default=messagebox.CANCEL)
+        logger.info(
+            "确认窗结果 ok=%s bill_id=%s status=%s pos=%s",
+            ok,
+            card.get("bill_id"),
+            status,
+            pos_label,
+        )
+        return ok
 
     def _on_submit_ok(self, result: dict, card: dict[str, Any]) -> None:
         self._set_busy(False)
         swipe_id = result.get("id") or result.get("swipe_id") or "-"
         when = result.get("swipe_date") or "-"
+        logger.info(
+            "记消费成功 bill_id=%s swipe_id=%s when=%s result=%s",
+            card.get("bill_id"),
+            swipe_id,
+            when,
+            result,
+        )
         messagebox.showinfo(
             "成功",
             "已记 1 笔消费\n\n"
@@ -810,12 +959,21 @@ class SingleSwipeApp(tk.Tk):
     def _on_submit_fail(self, message: str) -> None:
         self._set_busy(False)
         self.status_var.set("提交失败")
+        logger.error("提交失败展示: %s", message)
         messagebox.showerror("提交失败", message, parent=self)
 
 
 def main() -> None:
-    app = SingleSwipeApp()
-    app.mainloop()
+    log_path = setup_logging()
+    try:
+        app = SingleSwipeApp()
+        logger.info("进入主循环 log=%s", log_path)
+        app.mainloop()
+    except Exception:
+        logger.exception("程序致命错误")
+        raise
+    finally:
+        logger.info("进程退出")
 
 
 if __name__ == "__main__":
