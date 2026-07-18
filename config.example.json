@@ -1,0 +1,10 @@
+{
+  "api_base_url": "http://127.0.0.1:8767",
+  "batch_limit": 50,
+  "window_title": "批量消费 Form · POS",
+  "request_timeout_sec": 30,
+  "auto_refresh_sec": 0,
+  "last_pos_id": null,
+  "last_filter": "all",
+  "window_geometry": "1000x680"
+}
