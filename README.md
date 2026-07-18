@@ -1,6 +1,9 @@
 # POS 单卡消费 Form
 
-**当前版本：`2.0.0`**（见 `VERSION`；更新概览见 `RELEASE_SUMMARY`）
+**当前版本：`2.4.0`**（见 `VERSION`；更新概览见 `RELEASE_SUMMARY`）
+
+> **Form 系统规格中枢：** [pos-form-system](https://github.com/ignativs1/pos-form-system)  
+> 本仓库是现场桌面 Form（F-DS-01）。API 来自 [pos-swipe-helper-three](https://github.com/ignativs1/pos-swipe-helper-three)；主数据来自 [AccountManager.Dock](https://github.com/ignativs1/AccountManager.Dock)。
 
 现场落地桌面程序：**一台 POS + 一张卡**，用卡号/卡名简易检索后，一笔确认记消费。
 
@@ -10,6 +13,7 @@
 | 形态 | Python + tkinter 桌面 Form（可打包 exe） |
 | 依赖 API | 刷卡助手（默认 `http://127.0.0.1:8767`） |
 | 写接口 | **`POST /api/swipes`**（单笔，**不是** batch） |
+| 统一规格 | [pos-form-system · 04 单卡 Form](https://github.com/ignativs1/pos-form-system/blob/main/docs/04-pos-swipe-form.md) |
 | 需求 | [`docs/requirements.md`](docs/requirements.md) |
 | 设计 | [`docs/single-swipe-design.md`](docs/single-swipe-design.md) |
 
