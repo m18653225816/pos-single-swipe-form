@@ -35,6 +35,8 @@ class SearchScoreTests(unittest.TestCase):
         # 直接测评分函数：挂到假实例上
         self.helper = object.__new__(app.SingleSwipeApp)
         self.helper.idle_mode = type("V", (), {"get": lambda _s: "off"})()
+        self.helper.bill_group_filter = type("V", (), {"get": lambda _s: "all"})()
+        self.helper.card_group_by = type("V", (), {"get": lambda _s: "bill_group"})()
 
     def test_idle_filter_never_swiped(self) -> None:
         self.helper.idle_mode = type("V", (), {"get": lambda _s: "30"})()
@@ -154,6 +156,8 @@ class SearchScoreTests(unittest.TestCase):
     def test_matched_cards_order(self) -> None:
         helper = object.__new__(app.SingleSwipeApp)
         helper.idle_mode = type("V", (), {"get": lambda _s: "off"})()
+        helper.bill_group_filter = type("V", (), {"get": lambda _s: "all"})()
+        helper.card_group_by = type("V", (), {"get": lambda _s: "bill_group"})()
         helper.cards = [
             {
                 "bill_id": 1,
