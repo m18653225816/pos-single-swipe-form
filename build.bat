@@ -9,7 +9,7 @@ if errorlevel 1 (
   exit /b 1
 )
 echo [2/4] 打包单文件 exe...
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name "PosBatchConsumeForm" main.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name "PosSingleSwipeForm" main.py
 if errorlevel 1 (
   echo 打包失败
   pause
@@ -21,6 +21,6 @@ copy /Y VERSION "dist\VERSION" >nul
 copy /Y RELEASE_SUMMARY "dist\RELEASE_SUMMARY" >nul
 echo [4/4] 完成
 echo.
-echo 产物：dist\PosBatchConsumeForm.exe
+echo 产物：dist\PosSingleSwipeForm.exe
 echo 请与 dist\config.json、VERSION、RELEASE_SUMMARY 放在同一目录使用。
 pause
