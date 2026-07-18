@@ -1171,7 +1171,13 @@ class SingleSwipeApp(tk.Tk):
 
     def _on_refresh_ok(self, version: dict, pos_list: list) -> None:
         self._connected = True
-        self.pos_machines = list(pos_list or [])
+        # Form 契约：有 status 时只保留启用机（1）；旧 API 无 status 则全收
+        raw_pos = list(pos_list or [])
+        self.pos_machines = [
+            p
+            for p in raw_pos
+            if p.get("status") is None or int(p.get("status") or 0) == 1
+        ]
         name = version.get("name") or "API"
         ver = version.get("version") or "?"
         port = version.get("port") or ""
@@ -1182,11 +1188,12 @@ class SingleSwipeApp(tk.Tk):
         self.status_var.set(status)
         self._set_status_pill(connected=True)
         logger.info(
-            "连接成功 name=%s version=%s port=%s pos_count=%s summary=%s",
+            "连接成功 name=%s version=%s port=%s pos_count=%s raw_pos=%s summary=%s",
             name,
             ver,
             port,
             len(self.pos_machines),
+            len(raw_pos),
             api_summary or "-",
         )
 

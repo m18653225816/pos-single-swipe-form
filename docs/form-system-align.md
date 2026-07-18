@@ -11,6 +11,14 @@
   2. 按 [pos-form-system](https://github.com/ignativs1/pos-form-system) 契约对齐（只调 API，不直连库）  
 - **你点头前不合并回 main。**
 
+## 本分支相对 main 的要点
+
+| 项 | 说明 |
+|----|------|
+| UI | macOS 三步：选机器 → 找卡 → 确认 |
+| POS | 若 API 返回 `status`，只展示启用（1）机器 |
+| 依赖 | 建议配合 helper 的 `align/form-system-c`（POS 带 status） |
+
 ## 切换
 
 ```bash
