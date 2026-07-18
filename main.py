@@ -235,7 +235,8 @@ class SingleSwipeApp(tk.Tk):
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True, **pad)
 
-        list_frame = ttk.LabelFrame(body, textvariable=self.result_title_var)
+        list_frame = ttk.LabelFrame(body, text=self.result_title_var.get())
+        self.list_frame = list_frame
         list_frame.pack(side="left", fill="both", expand=True)
         columns = ("bank", "card", "person", "status", "repay", "bill")
         self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", selectmode="browse")
@@ -479,6 +480,14 @@ class SingleSwipeApp(tk.Tk):
                 pass
         self._search_job = self.after(120, self._apply_search_now)
 
+    def _set_result_title(self, text: str) -> None:
+        self.result_title_var.set(text)
+        if getattr(self, 'list_frame', None) is not None:
+            try:
+                self.list_frame.configure(text=text)
+            except tk.TclError:
+                pass
+
     def _apply_search_now(self) -> None:
         self._search_job = None
         self._render_results(auto_select_first=True)
@@ -569,7 +578,7 @@ class SingleSwipeApp(tk.Tk):
         self._tree_iids.clear()
 
         if self.selected_pos_id is None:
-            self.result_title_var.set("② 检索结果 · 请先选择 POS")
+            self._set_result_title("② 检索结果 · 请先选择 POS")
             self.summary_var.set("请选择 POS")
             self._update_submit_state()
             return
@@ -578,7 +587,7 @@ class SingleSwipeApp(tk.Tk):
         matched = self._matched_cards()
         # 无检索词时不刷全表，避免误点；提示输入
         if not query:
-            self.result_title_var.set(f"② 检索结果 · 输入卡号/卡名开始检索（库内 {len(self.cards)} 张）")
+            self._set_result_title(f"② 检索结果 · 输入卡号/卡名开始检索（库内 {len(self.cards)} 张）")
             self.summary_var.set("请输入卡号或卡名片段")
             self.selected_bill_id = None
             self._update_detail()
@@ -604,7 +613,7 @@ class SingleSwipeApp(tk.Tk):
             )
             self._tree_iids[iid] = bill_id
 
-        self.result_title_var.set(f"② 检索结果 · 命中 {len(matched)} 张（库内 {len(self.cards)}）")
+        self._set_result_title(f"② 检索结果 · 命中 {len(matched)} 张（库内 {len(self.cards)}）")
         self.summary_var.set(f"命中 {len(matched)} 张 · 点选一行后确认记消费")
 
         # 恢复或自动选中
