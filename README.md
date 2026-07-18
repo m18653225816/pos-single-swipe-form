@@ -6,11 +6,12 @@
 
 | 项 | 内容 |
 |----|------|
-| 仓库 | https://github.com/ignativs1/pos-batch-consume-form |
+| 仓库 | https://github.com/ignativs1/pos-single-swipe-form |
 | 形态 | Python + tkinter 桌面 Form（可打包 exe） |
 | 依赖 API | 刷卡助手（默认 `http://127.0.0.1:8767`） |
 | 写接口 | **`POST /api/swipes`**（单笔，**不是** batch） |
 | 需求 | [`docs/requirements.md`](docs/requirements.md) |
+| 设计 | [`docs/single-swipe-design.md`](docs/single-swipe-design.md) |
 
 > **2.0 起不再做批量多选。** 目标是现场「拿机 → 搜卡 → 记一笔 → 下一张」。
 
@@ -28,12 +29,20 @@
 ## 启动
 
 ```bash
-# 1) 先启动刷卡助手 API
+# 1) 先启动刷卡助手 API（如 pos-swipe-helper-three，端口 8767）
 # 2) 启动本 Form
 python main.py
 ```
 
 或双击 `启动单卡消费.bat`。
+
+### 已打包 exe
+
+```text
+dist\PosSingleSwipeForm.exe
+```
+
+与同目录 `config.json`、`VERSION`、`RELEASE_SUMMARY` 一起分发。
 
 ## 界面
 
@@ -55,8 +64,8 @@ python main.py
 
 ## 检索规则
 
-数据源为看板 `GET /api/dashboard?pos_id=` 的卡片列表。  
-库表无独立「卡号」字段时，以 **`CardName`（卡名）** 与 **BillID** 为主检索键，并支持：
+数据源：`GET /api/dashboard?pos_id=`。  
+库表无独立卡号字段时，以 **`CardName`（卡名）** 与 **BillID** 为主，并支持银行、持卡人。
 
 | 输入 | 匹配 |
 |------|------|
@@ -64,15 +73,13 @@ python main.py
 | 数字片段 | `card_name` 中的数字、BillID |
 | 银行名 / 持卡人 | 模糊包含 |
 
-命中按相关度排序（精确 > 前缀 > 包含）。
-
 ## 配置
 
-从 `config.example.json` 复制为 `config.json`（与程序同目录）：
+从 `config.example.json` 复制为 `config.json`：
 
 | 字段 | 说明 |
 |------|------|
-| `api_base_url` | API 地址 |
+| `api_base_url` | API 地址，默认 `http://127.0.0.1:8767` |
 | `last_pos_id` | 上次 POS |
 | `auto_refresh_sec` | 自动刷新秒数，0=关 |
 | `window_geometry` | 窗口几何 |
@@ -83,7 +90,7 @@ python main.py
 build.bat
 ```
 
-产物：`dist\PosSingleSwipeForm.exe`（连同 `config.json`、`VERSION`、`RELEASE_SUMMARY`）。
+产物：`dist\PosSingleSwipeForm.exe` + 配置与版本文件。
 
 ## 业务要点
 

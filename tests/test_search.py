@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""检索评分单元测试（无 GUI）。"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import main as app  # noqa: E402
+
+
+class FakeApp(app.SingleSwipeApp):
+    """跳过 Tk 初始化，只复用检索方法。"""
+
+    def __init__(self) -> None:  # type: ignore[no-untyped-def]
+        # 不调用 tk.Tk.__init__
+        self.cards = []
+        self.search_var = type("V", (), {"get": lambda self: self._v, "_v": ""})()
+        # simpler: store query externally
+        self._q = ""
+
+    def set_q(self, q: str) -> None:
+        self._q = q
+
+    def _query(self) -> str:
+        return self._q
+
+
+class SearchScoreTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # 直接测评分函数：挂到假实例上
+        self.helper = object.__new__(app.SingleSwipeApp)
+
+    def test_digits_only(self) -> None:
+        self.assertEqual(app.digits_only("尾号-8899"), "8899")
+        self.assertEqual(app.digits_only(None), "")
+
+    def test_exact_card_name(self) -> None:
+        card = {
+            "bill_id": 10,
+            "card_name": "招行金卡",
+            "bank_name": "招商银行",
+            "person_name": "张三",
+            "person_company": "",
+        }
+        score = self.helper._card_search_score(card, "招行金卡")
+        self.assertIsNotNone(score)
+        self.assertGreaterEqual(score or 0, 1000)
+
+    def test_digit_fragment_in_card_name(self) -> None:
+        card = {
+            "bill_id": 88,
+            "card_name": "卡8899",
+            "bank_name": "工行",
+            "person_name": "李四",
+            "person_company": "",
+        }
+        score = self.helper._card_search_score(card, "8899")
+        self.assertIsNotNone(score)
+        self.assertGreaterEqual(score or 0, 800)
+
+    def test_bill_id(self) -> None:
+        card = {
+            "bill_id": 12345,
+            "card_name": "普卡",
+            "bank_name": "民生",
+            "person_name": "王五",
+            "person_company": "",
+        }
+        score = self.helper._card_search_score(card, "12345")
+        self.assertIsNotNone(score)
+        self.assertGreaterEqual(score or 0, 950)
+
+    def test_no_match(self) -> None:
+        card = {
+            "bill_id": 1,
+            "card_name": "A",
+            "bank_name": "B",
+            "person_name": "C",
+            "person_company": "",
+        }
+        self.assertIsNone(self.helper._card_search_score(card, "zzzz"))
+
+    def test_empty_query_matches_all_score_zero(self) -> None:
+        card = {
+            "bill_id": 1,
+            "card_name": "A",
+            "bank_name": "B",
+            "person_name": "C",
+            "person_company": "",
+        }
+        self.assertEqual(self.helper._card_search_score(card, ""), 0)
+
+    def test_matched_cards_order(self) -> None:
+        helper = object.__new__(app.SingleSwipeApp)
+        helper.cards = [
+            {
+                "bill_id": 1,
+                "card_name": "含8899附属",
+                "bank_name": "X",
+                "person_name": "A",
+                "person_company": "",
+            },
+            {
+                "bill_id": 2,
+                "card_name": "8899",
+                "bank_name": "Y",
+                "person_name": "B",
+                "person_company": "",
+            },
+        ]
+        helper.search_var = type("V", (), {"get": lambda _self: "8899"})()
+        matched = helper._matched_cards()
+        self.assertEqual(len(matched), 2)
+        # 精确卡名数字应排在前面
+        self.assertEqual(int(matched[0]["bill_id"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

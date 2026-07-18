@@ -4,7 +4,7 @@
 
 | 项 | 内容 |
 |----|------|
-| 项目 | POS 单卡消费 Form（仓库名历史为 `pos-batch-consume-form`） |
+| 项目 | POS 单卡消费 Form（仓库名历史为 `pos-single-swipe-form`） |
 | 版本 | `2.0.0` |
 | 形态 | 本地桌面 Form（Python + tkinter，可打包 exe） |
 | 写入 | **不直连库**；`POST /api/swipes` **单笔** |

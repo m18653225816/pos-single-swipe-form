@@ -512,14 +512,22 @@ class SingleSwipeApp(tk.Tk):
 
         score = 0
         # 卡名 / 卡号（CardName 字段常作卡标识）
-        if q == name_l or (q_digits and q_digits == name_digits and name_digits):
+        if q == name_l:
             score = max(score, 1000)
-        elif name_l.startswith(q) or (q_digits and name_digits.startswith(q_digits) and q_digits):
-            score = max(score, 900)
-        elif q in name_l or (q_digits and q_digits in name_digits and q_digits):
+        elif q_digits and name_digits and name_digits == q_digits:
+            # 纯数字卡名优先；带汉字但数字恰好全等次之
+            pure = name_digits == card_name.strip() or name_l == q_digits
+            score = max(score, 980 if pure else 860)
+        if name_l.startswith(q) and q:
+            score = max(score, 920)
+        if q_digits and name_digits.startswith(q_digits) and len(q_digits) >= 2:
+            score = max(score, 900 if name_digits == q_digits else 880)
+        if q and q in name_l:
             score = max(score, 800)
+        if q_digits and len(q_digits) >= 2 and q_digits in name_digits:
+            score = max(score, 780)
         # BillID
-        if q == bill_id or (q_digits and q_digits == bill_digits):
+        if q == bill_id or (q_digits and q_digits == bill_digits and bill_digits):
             score = max(score, 950)
         elif bill_id.startswith(q) or (q_digits and bill_digits.endswith(q_digits) and len(q_digits) >= 2):
             score = max(score, 700)

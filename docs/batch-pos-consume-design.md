@@ -1,4 +1,7 @@
-﻿# 选中 POS · 批量选卡消费 — 设计文档
+> **归档说明（2026-07）**：本文档为早期「批量多选」设计，**不是**当前落地范围。
+> 现行产品见 [requirements.md](./requirements.md) 与 [single-swipe-design.md](./single-swipe-design.md)（单机单卡 + 检索 + POST /api/swipes）。
+
+# 选中 POS · 批量选卡消费 — 设计文档
 
 ## 1. 文档信息
 
