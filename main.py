@@ -31,7 +31,41 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 APP_DISPLAY_NAME = "POS 单卡消费 Form"
 DEFAULT_APP_VERSION = "2.4.0"
-DEFAULT_RELEASE_SUMMARY = "干净版面：品牌芯片+磁贴一屏点选，无滚动条"
+DEFAULT_RELEASE_SUMMARY = "macOS 风格：三步主路径、分段筛选、大搜索与卡片预览"
+
+# macOS 风格色板（接近 Apple HIG 浅色）
+MAC = {
+    "bg": "#F5F5F7",
+    "card": "#FFFFFF",
+    "border": "#D2D2D7",
+    "border_soft": "#E8E8ED",
+    "text": "#1D1D1F",
+    "text_secondary": "#6E6E73",
+    "text_tertiary": "#86868B",
+    "accent": "#007AFF",
+    "accent_soft": "#E8F2FF",
+    "accent_pressed": "#0066D6",
+    "success": "#34C759",
+    "success_soft": "#E8F8EC",
+    "warning": "#FF9500",
+    "warning_soft": "#FFF4E5",
+    "danger": "#FF3B30",
+    "fill": "#E5E5EA",
+    "fill_hover": "#DCDCE0",
+    "selected_row": "#D6E9FF",
+    "tree_head": "#F5F5F7",
+}
+
+# 字体：优先雅黑 UI（Win 中文清晰），回退 Segoe UI
+UI_FAMILY = "Microsoft YaHei UI"
+UI_FAMILY_FALLBACK = "Segoe UI"
+
+
+def ui_font(size: int = 10, weight: str = "normal") -> tuple:
+    if weight == "bold":
+        return (UI_FAMILY, size, "bold")
+    return (UI_FAMILY, size)
+
 
 # 空闲筛选：从未在该 POS 消费，或距上次该机消费 >= N 天
 IDLE_MODES = (
@@ -40,6 +74,7 @@ IDLE_MODES = (
     ("60", "该机 ≥2 个月未消费"),
 )
 
+# 与 pos-form-system docs/14-status-labels.md 对齐（align 分支）
 STATUS_LABELS = {
     "ready": "可刷",
     "repaid": "已还",
@@ -254,10 +289,10 @@ class SingleSwipeApp(tk.Tk):
         self.card_group_by = tk.StringVar(value=last_card_group_by)
         self.search_var = tk.StringVar()
         self.status_var = tk.StringVar(value="未连接")
-        self.pos_meta_var = tk.StringVar(value="点击磁贴选择 POS")
-        self.result_title_var = tk.StringVar(value="③ 检索结果")
-        self.detail_var = tk.StringVar(value="请选择 POS，并输入卡号/卡名检索")
-        self.summary_var = tk.StringVar(value="未选中卡片")
+        self.pos_meta_var = tk.StringVar(value="点下方磁贴选择当前 POS")
+        self.result_title_var = tk.StringVar(value="卡片列表")
+        self.detail_var = tk.StringVar(value="① 选机器 → ② 找卡 → ③ 确认记消费")
+        self.summary_var = tk.StringVar(value="")
         self.auto_refresh_var = tk.IntVar(value=int(self.config_data.get("auto_refresh_sec") or 0))
 
         logger.info(
@@ -273,43 +308,200 @@ class SingleSwipeApp(tk.Tk):
         self._schedule_auto_refresh()
 
     # ── UI ──────────────────────────────────────────────
+    def _card_shell(self, parent: tk.Misc, **pack_kw: Any) -> tk.Frame:
+        """macOS 白卡片：浅描边 + 圆角感（tk 用边框模拟）。"""
+        shell = tk.Frame(
+            parent,
+            bg=MAC["card"],
+            highlightbackground=MAC["border"],
+            highlightthickness=1,
+            bd=0,
+        )
+        shell.pack(**pack_kw)
+        return shell
+
+    def _step_title(self, parent: tk.Misc, step: str, title: str, meta_var: tk.StringVar | None = None) -> tk.Frame:
+        row = tk.Frame(parent, bg=MAC["card"])
+        row.pack(fill="x")
+        badge = tk.Label(
+            row,
+            text=step,
+            font=ui_font(10, "bold"),
+            fg="#FFFFFF",
+            bg=MAC["accent"],
+            width=2,
+            padx=2,
+            pady=1,
+        )
+        badge.pack(side="left")
+        tk.Label(
+            row,
+            text=title,
+            font=ui_font(12, "bold"),
+            fg=MAC["text"],
+            bg=MAC["card"],
+        ).pack(side="left", padx=(8, 0))
+        if meta_var is not None:
+            tk.Label(
+                row,
+                textvariable=meta_var,
+                font=ui_font(9),
+                fg=MAC["text_secondary"],
+                bg=MAC["card"],
+            ).pack(side="left", padx=(10, 0))
+        return row
+
+    def _render_segment(
+        self,
+        parent: tk.Misc,
+        items: list[tuple[str, str]],
+        current: str,
+        on_pick,
+        store_attr: str,
+    ) -> None:
+        """macOS 分段控件：胶囊按钮组。"""
+        for w in getattr(self, store_attr, []):
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+        widgets: list[tk.Widget] = []
+        bar = tk.Frame(parent, bg=MAC["fill"], padx=2, pady=2)
+        bar.pack(side="left")
+        for key, label in items:
+            selected = key == current
+            chip = tk.Label(
+                bar,
+                text=label,
+                font=ui_font(9, "bold" if selected else "normal"),
+                fg="#FFFFFF" if selected else MAC["text"],
+                bg=MAC["accent"] if selected else MAC["fill"],
+                padx=12,
+                pady=4,
+                cursor="hand2",
+            )
+            chip.pack(side="left", padx=1)
+            chip.bind("<Button-1>", lambda _e, k=key: on_pick(k))
+            widgets.append(chip)
+        setattr(self, store_attr, widgets)
+
     def _build_ui(self) -> None:
-        self.configure(bg="#f1f5f9")
+        self.configure(bg=MAC["bg"])
         style = ttk.Style(self)
         try:
             style.theme_use("clam")
-            style.configure(".", background="#f1f5f9", font=("Segoe UI", 10))
-            style.configure("TFrame", background="#f1f5f9")
-            style.configure("TLabel", background="#f1f5f9", foreground="#0f172a")
-            style.configure("TLabelframe", background="#ffffff", borderwidth=0)
-            style.configure("TLabelframe.Label", background="#ffffff", foreground="#64748b", font=("Segoe UI", 9))
-            style.configure("Card.TFrame", background="#ffffff")
-            style.configure("Treeview", rowheight=34, font=("Segoe UI", 10), fieldbackground="#ffffff")
-            style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"), background="#f8fafc")
-            style.configure("Primary.TButton", padding=(16, 10), font=("Segoe UI", 10, "bold"))
-            style.configure("Ghost.TButton", padding=(10, 6))
-            style.configure("Title.TLabel", font=("Segoe UI", 13, "bold"), background="#f1f5f9")
-            style.configure("Muted.TLabel", foreground="#64748b", background="#f1f5f9", font=("Segoe UI", 9))
-            style.configure("Meta.TLabel", foreground="#334155", background="#ffffff", font=("Segoe UI", 9))
-            style.configure("Detail.TLabel", foreground="#0f172a", background="#ffffff", font=("Segoe UI", 10))
-            style.configure("Status.TLabel", foreground="#047857", background="#f1f5f9", font=("Segoe UI", 9))
-            style.map("Treeview", background=[("selected", "#dbeafe")], foreground=[("selected", "#0f172a")])
+            style.configure(".", background=MAC["bg"], font=ui_font(10), foreground=MAC["text"])
+            style.configure("TFrame", background=MAC["bg"])
+            style.configure("TLabel", background=MAC["bg"], foreground=MAC["text"])
+            style.configure("TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=6)
+            style.configure("Search.TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=8)
+            style.configure(
+                "Treeview",
+                rowheight=36,
+                font=ui_font(10),
+                fieldbackground=MAC["card"],
+                background=MAC["card"],
+                foreground=MAC["text"],
+                borderwidth=0,
+            )
+            style.configure(
+                "Treeview.Heading",
+                font=ui_font(9, "bold"),
+                background=MAC["tree_head"],
+                foreground=MAC["text_secondary"],
+                relief="flat",
+                borderwidth=0,
+            )
+            style.map(
+                "Treeview",
+                background=[("selected", MAC["selected_row"])],
+                foreground=[("selected", MAC["text"])],
+            )
+            style.map("Treeview.Heading", background=[("active", MAC["fill"])])
+            style.configure(
+                "Primary.TButton",
+                padding=(16, 11),
+                font=ui_font(11, "bold"),
+                background=MAC["accent"],
+                foreground="#FFFFFF",
+                borderwidth=0,
+                focuscolor=MAC["accent"],
+            )
+            style.map(
+                "Primary.TButton",
+                background=[
+                    ("active", MAC["accent_pressed"]),
+                    ("disabled", "#A8CFFF"),
+                    ("pressed", MAC["accent_pressed"]),
+                ],
+                foreground=[("disabled", "#F0F7FF")],
+            )
+            style.configure(
+                "Secondary.TButton",
+                padding=(12, 9),
+                font=ui_font(10),
+                background=MAC["fill"],
+                foreground=MAC["text"],
+                borderwidth=0,
+            )
+            style.map("Secondary.TButton", background=[("active", MAC["fill_hover"]), ("disabled", MAC["fill"])])
+            style.configure(
+                "Ghost.TButton",
+                padding=(10, 6),
+                font=ui_font(9),
+                background=MAC["bg"],
+                foreground=MAC["accent"],
+                borderwidth=0,
+            )
+            style.map("Ghost.TButton", background=[("active", MAC["accent_soft"])], foreground=[("active", MAC["accent"])])
+            style.configure("Title.TLabel", font=ui_font(15, "bold"), background=MAC["bg"], foreground=MAC["text"])
+            style.configure("Muted.TLabel", foreground=MAC["text_secondary"], background=MAC["bg"], font=ui_font(9))
+            style.configure("Detail.TLabel", foreground=MAC["text"], background=MAC["card"], font=ui_font(10))
+            style.configure("Status.TLabel", foreground=MAC["success"], background=MAC["bg"], font=ui_font(9))
+            style.configure("TCombobox", padding=4, fieldbackground="#FFFFFF")
         except tk.TclError:
             pass
 
-        # 顶栏：标题 + 状态 + 少量动作（干净）
-        header = ttk.Frame(self)
-        header.pack(fill="x", padx=16, pady=(12, 8))
-        ttk.Label(header, text=f"单卡消费  v{self.app_version}", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, textvariable=self.status_var, style="Status.TLabel").pack(side="left", padx=(14, 0))
+        # ── 顶栏 ──
+        header = tk.Frame(self, bg=MAC["bg"])
+        header.pack(fill="x", padx=20, pady=(14, 6))
+        left_h = tk.Frame(header, bg=MAC["bg"])
+        left_h.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            left_h,
+            text=f"单卡消费",
+            font=ui_font(16, "bold"),
+            fg=MAC["text"],
+            bg=MAC["bg"],
+        ).pack(side="left")
+        tk.Label(
+            left_h,
+            text=f"v{self.app_version}",
+            font=ui_font(10),
+            fg=MAC["text_tertiary"],
+            bg=MAC["bg"],
+        ).pack(side="left", padx=(8, 0), pady=(4, 0))
+        # 状态胶囊
+        self.status_pill = tk.Label(
+            left_h,
+            textvariable=self.status_var,
+            font=ui_font(9),
+            fg=MAC["success"],
+            bg=MAC["success_soft"],
+            padx=10,
+            pady=3,
+        )
+        self.status_pill.pack(side="left", padx=(14, 0), pady=(2, 0))
         ttk.Button(header, text="日志", style="Ghost.TButton", command=self._open_log_clicked).pack(side="right")
-        ttk.Button(header, text="刷新 F5", style="Ghost.TButton", command=self.refresh_all).pack(side="right", padx=(0, 6))
+        ttk.Button(header, text="刷新  F5", style="Ghost.TButton", command=self.refresh_all).pack(
+            side="right", padx=(0, 4)
+        )
 
-        # API 折叠为单行小字（需要时再改）
-        api_row = ttk.Frame(self)
-        api_row.pack(fill="x", padx=16, pady=(0, 6))
-        ttk.Label(api_row, text="API", style="Muted.TLabel").pack(side="left")
-        self.api_entry = ttk.Entry(api_row, width=36)
+        # API 次要行（弱化，不抢主路径）
+        api_row = tk.Frame(self, bg=MAC["bg"])
+        api_row.pack(fill="x", padx=20, pady=(0, 8))
+        tk.Label(api_row, text="API", font=ui_font(9), fg=MAC["text_tertiary"], bg=MAC["bg"]).pack(side="left")
+        self.api_entry = ttk.Entry(api_row, width=34)
         self.api_entry.insert(0, self.api.base_url)
         self.api_entry.pack(side="left", padx=(6, 6))
         ttk.Button(api_row, text="保存", style="Ghost.TButton", command=self._save_prefs_clicked).pack(side="left")
@@ -317,88 +509,139 @@ class SingleSwipeApp(tk.Tk):
         sec = int(self.auto_refresh_var.get() or 0)
         self.auto_combo.set({0: "关", 30: "30秒", 60: "60秒", 120: "120秒"}.get(sec, "关"))
         self.auto_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_auto_refresh_changed(self.auto_combo.get()))
-        # 自动刷新默认隐藏在配置里，不占主视觉
         self.auto_combo.pack_forget()
 
-        # ① 选机器：品牌芯片 + 当前品牌磁贴（无滚动条）
-        pos_card = tk.Frame(self, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1)
-        pos_card.pack(fill="x", padx=16, pady=(0, 10))
-        pos_inner = tk.Frame(pos_card, bg="#ffffff")
-        pos_inner.pack(fill="x", padx=14, pady=12)
-
-        pos_title = tk.Frame(pos_inner, bg="#ffffff")
-        pos_title.pack(fill="x")
-        tk.Label(pos_title, text="选机器", font=("Segoe UI", 11, "bold"), fg="#0f172a", bg="#ffffff").pack(side="left")
-        tk.Label(pos_title, textvariable=self.pos_meta_var, font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(
-            side="left", padx=(12, 0)
-        )
+        # ── ① 选机器 ──
+        pos_card = self._card_shell(self, fill="x", padx=20, pady=(0, 10))
+        pos_inner = tk.Frame(pos_card, bg=MAC["card"])
+        pos_inner.pack(fill="x", padx=16, pady=14)
+        self._step_title(pos_inner, "1", "选机器", self.pos_meta_var)
 
         self.brand_filter = tk.StringVar(value="")
-        self.brand_chip_row = tk.Frame(pos_inner, bg="#ffffff")
-        self.brand_chip_row.pack(fill="x", pady=(10, 8))
+        self.brand_chip_row = tk.Frame(pos_inner, bg=MAC["card"])
+        self.brand_chip_row.pack(fill="x", pady=(12, 8))
         self._brand_chip_widgets: list[tk.Widget] = []
 
-        self.pos_board = tk.Frame(pos_inner, bg="#ffffff")
+        self.pos_board = tk.Frame(pos_inner, bg=MAC["card"])
         self.pos_board.pack(fill="x")
         self._pos_tile_buttons: dict[int, Any] = {}
 
-        # ② 工具条：一行筛完
-        tools = tk.Frame(self, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1)
-        tools.pack(fill="x", padx=16, pady=(0, 10))
-        tools_inner = tk.Frame(tools, bg="#ffffff")
-        tools_inner.pack(fill="x", padx=12, pady=10)
+        # ── ② 找卡：大搜索 + 分段筛选 ──
+        tools = self._card_shell(self, fill="x", padx=20, pady=(0, 10))
+        tools_inner = tk.Frame(tools, bg=MAC["card"])
+        tools_inner.pack(fill="x", padx=16, pady=14)
+        self._step_title(tools_inner, "2", "找卡")
 
-        row1 = tk.Frame(tools_inner, bg="#ffffff")
-        row1.pack(fill="x")
-        tk.Label(row1, text="未消费", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(side="left")
-        for key, label in (("off", "全部"), ("30", "≥1个月"), ("60", "≥2个月")):
-            ttk.Radiobutton(
-                row1, text=label, value=key, variable=self.idle_mode, command=self._on_idle_mode_changed
-            ).pack(side="left", padx=(8, 0))
+        # 大搜索行（主操作）
+        search_row = tk.Frame(tools_inner, bg=MAC["card"])
+        search_row.pack(fill="x", pady=(12, 10))
+        search_wrap = tk.Frame(
+            search_row,
+            bg="#FFFFFF",
+            highlightbackground=MAC["border"],
+            highlightthickness=1,
+        )
+        search_wrap.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            search_wrap,
+            text="⌕",
+            font=ui_font(14),
+            fg=MAC["text_tertiary"],
+            bg="#FFFFFF",
+            padx=8,
+        ).pack(side="left")
+        self.search_entry = ttk.Entry(search_wrap, textvariable=self.search_var, style="Search.TEntry")
+        self.search_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        ttk.Button(search_row, text="清空", style="Ghost.TButton", command=self._clear_search).pack(
+            side="left", padx=(8, 0)
+        )
+        self.search_var.trace_add("write", lambda *_: self._schedule_search())
 
-        tk.Label(row1, text="  分组", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(side="left", padx=(16, 0))
-        for key, label in (("all", "全部"), ("1", "G1"), ("2", "G2"), ("3", "G3")):
-            ttk.Radiobutton(
-                row1, text=label, value=key, variable=self.bill_group_filter, command=self._on_group_filter_changed
-            ).pack(side="left", padx=(6, 0))
+        # 分段筛选行
+        filter_row = tk.Frame(tools_inner, bg=MAC["card"])
+        filter_row.pack(fill="x")
 
-        row2 = tk.Frame(tools_inner, bg="#ffffff")
-        row2.pack(fill="x", pady=(8, 0))
-        tk.Label(row2, text="搜索", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(side="left")
-        self.search_entry = ttk.Entry(row2, textvariable=self.search_var, width=28)
-        self.search_entry.pack(side="left", padx=(8, 8), ipady=3)
-        ttk.Button(row2, text="清空", style="Ghost.TButton", command=self._clear_search).pack(side="left")
-        ttk.Button(row2, text="全选", style="Ghost.TButton", command=self._select_all_visible).pack(side="left", padx=(6, 0))
-        ttk.Button(row2, text="取消勾选", style="Ghost.TButton", command=self._clear_checks).pack(side="left", padx=(6, 0))
+        left_filters = tk.Frame(filter_row, bg=MAC["card"])
+        left_filters.pack(side="left", fill="x", expand=True)
+
+        idle_block = tk.Frame(left_filters, bg=MAC["card"])
+        idle_block.pack(side="left")
+        tk.Label(
+            idle_block, text="该机未消费", font=ui_font(9), fg=MAC["text_secondary"], bg=MAC["card"]
+        ).pack(side="left", padx=(0, 8))
+        self.idle_seg_host = tk.Frame(idle_block, bg=MAC["card"])
+        self.idle_seg_host.pack(side="left")
+        self._idle_seg_widgets: list[tk.Widget] = []
+        self._refresh_idle_segment()
+
+        group_block = tk.Frame(left_filters, bg=MAC["card"])
+        group_block.pack(side="left", padx=(20, 0))
+        tk.Label(
+            group_block, text="账单组", font=ui_font(9), fg=MAC["text_secondary"], bg=MAC["card"]
+        ).pack(side="left", padx=(0, 8))
+        self.group_seg_host = tk.Frame(group_block, bg=MAC["card"])
+        self.group_seg_host.pack(side="left")
+        self._group_seg_widgets: list[tk.Widget] = []
+        self._refresh_group_segment()
+
+        right_filters = tk.Frame(filter_row, bg=MAC["card"])
+        right_filters.pack(side="right")
+        ttk.Button(right_filters, text="全选", style="Ghost.TButton", command=self._select_all_visible).pack(
+            side="left"
+        )
+        ttk.Button(right_filters, text="取消勾选", style="Ghost.TButton", command=self._clear_checks).pack(
+            side="left", padx=(4, 8)
+        )
+        tk.Label(
+            right_filters, text="排列", font=ui_font(9), fg=MAC["text_secondary"], bg=MAC["card"]
+        ).pack(side="left", padx=(0, 6))
         self.group_by_combo = ttk.Combobox(
-            row2, state="readonly", width=11, values=["按账单组", "按银行", "按持卡人", "平铺"]
+            right_filters, state="readonly", width=10, values=["按账单组", "按银行", "按持卡人", "平铺"]
         )
         _gmap = {"bill_group": "按账单组", "bank": "按银行", "person": "按持卡人", "none": "平铺"}
         self.group_by_combo.set(_gmap.get(self.card_group_by.get(), "按账单组"))
         self.group_by_combo.bind("<<ComboboxSelected>>", self._on_group_by_changed)
-        self.group_by_combo.pack(side="right")
-        tk.Label(row2, text="排列", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(side="right", padx=(0, 6))
-        self.search_var.trace_add("write", lambda *_: self._schedule_search())
+        self.group_by_combo.pack(side="left")
 
-        # ③ 主区：卡列表 + 右侧固定操作（无列表滚动条，用鼠标滚轮）
-        main = tk.Frame(self, bg="#f1f5f9")
-        main.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        # ── ③ 列表 + 预览确认 ──
+        main = tk.Frame(self, bg=MAC["bg"])
+        main.pack(fill="both", expand=True, padx=20, pady=(0, 14))
 
-        list_card = tk.Frame(main, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1)
-        list_card.pack(side="left", fill="both", expand=True)
-        list_head = tk.Frame(list_card, bg="#ffffff")
-        list_head.pack(fill="x", padx=12, pady=(10, 4))
+        list_card = self._card_shell(main, side="left", fill="both", expand=True)
+        list_head = tk.Frame(list_card, bg=MAC["card"])
+        list_head.pack(fill="x", padx=14, pady=(12, 6))
+        step3 = tk.Label(
+            list_head,
+            text="3",
+            font=ui_font(10, "bold"),
+            fg="#FFFFFF",
+            bg=MAC["accent"],
+            width=2,
+            padx=2,
+            pady=1,
+        )
+        step3.pack(side="left")
         self.list_title_lbl = tk.Label(
-            list_head, textvariable=self.result_title_var, font=("Segoe UI", 10, "bold"), fg="#0f172a", bg="#ffffff"
+            list_head,
+            textvariable=self.result_title_var,
+            font=ui_font(12, "bold"),
+            fg=MAC["text"],
+            bg=MAC["card"],
         )
-        self.list_title_lbl.pack(side="left")
-        tk.Label(list_head, textvariable=self.summary_var, font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(
-            side="right"
-        )
+        self.list_title_lbl.pack(side="left", padx=(8, 0))
+        tk.Label(
+            list_head,
+            textvariable=self.summary_var,
+            font=ui_font(9),
+            fg=MAC["text_secondary"],
+            bg=MAC["card"],
+        ).pack(side="right")
 
+        tree_wrap = tk.Frame(list_card, bg=MAC["card"])
+        tree_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         columns = ("check", "bank", "card", "last4", "idle", "person", "status")
-        self.tree = ttk.Treeview(list_card, columns=columns, show="tree headings", selectmode="browse", height=14)
-        self.list_frame = list_card  # 兼容 _set_result_title
+        self.tree = ttk.Treeview(tree_wrap, columns=columns, show="tree headings", selectmode="browse", height=14)
+        self.list_frame = list_card
         headings = {
             "check": "选",
             "bank": "银行",
@@ -410,7 +653,7 @@ class SingleSwipeApp(tk.Tk):
         }
         widths = {"check": 36, "bank": 100, "card": 130, "last4": 56, "idle": 72, "person": 72, "status": 48}
         self.tree.heading("#0", text="")
-        self.tree.column("#0", width=72, minwidth=56, stretch=False)
+        self.tree.column("#0", width=64, minwidth=48, stretch=False)
         for col in columns:
             self.tree.heading(col, text=headings[col])
             self.tree.column(
@@ -419,44 +662,113 @@ class SingleSwipeApp(tk.Tk):
                 anchor="center" if col in ("check", "last4", "idle", "status") else "w",
                 stretch=col in ("bank", "card", "person"),
             )
-        self.tree.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        # 无滚动条：鼠标滚轮翻页
+        # 细滚动条（macOS 列表有滚动才直观）
+        yscroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=yscroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        yscroll.pack(side="right", fill="y")
         self.tree.bind("<MouseWheel>", lambda e: self.tree.yview_scroll(int(-1 * (e.delta / 120)), "units"))
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-1>", self._on_tree_double)
         self.tree.bind("<space>", self._on_tree_space)
-        self.tree.tag_configure("repaid", foreground="#b45309")
-        self.tree.tag_configure("swiped", foreground="#6b7280")
-        self.tree.tag_configure("ready", foreground="#047857")
-        self.tree.tag_configure("group", foreground="#475569")
+        self.tree.tag_configure("repaid", foreground=MAC["warning"])
+        self.tree.tag_configure("swiped", foreground=MAC["text_tertiary"])
+        self.tree.tag_configure("ready", foreground=MAC["success"])
+        self.tree.tag_configure("group", foreground=MAC["text_secondary"], font=ui_font(9, "bold"))
 
-        action = tk.Frame(main, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1, width=260)
-        action.pack(side="right", fill="y", padx=(10, 0))
+        # 右侧预览
+        action = tk.Frame(
+            main,
+            bg=MAC["card"],
+            highlightbackground=MAC["border"],
+            highlightthickness=1,
+            width=280,
+        )
+        action.pack(side="right", fill="y", padx=(12, 0))
         action.pack_propagate(False)
-        act_inner = tk.Frame(action, bg="#ffffff")
-        act_inner.pack(fill="both", expand=True, padx=14, pady=14)
-        tk.Label(act_inner, text="操作", font=("Segoe UI", 11, "bold"), fg="#0f172a", bg="#ffffff").pack(anchor="w")
-        ttk.Label(act_inner, textvariable=self.detail_var, style="Detail.TLabel", wraplength=220, justify="left").pack(
-            anchor="nw", fill="x", pady=(8, 12)
+        act_inner = tk.Frame(action, bg=MAC["card"])
+        act_inner.pack(fill="both", expand=True, padx=16, pady=16)
+
+        preview_head = tk.Frame(act_inner, bg=MAC["card"])
+        preview_head.pack(fill="x")
+        tk.Label(
+            preview_head,
+            text="确认",
+            font=ui_font(12, "bold"),
+            fg=MAC["text"],
+            bg=MAC["card"],
+        ).pack(side="left")
+        tk.Label(
+            preview_head,
+            text="当前卡片",
+            font=ui_font(9),
+            fg=MAC["text_tertiary"],
+            bg=MAC["card"],
+        ).pack(side="left", padx=(8, 0), pady=(2, 0))
+
+        # 预览卡片区
+        self.preview_shell = tk.Frame(
+            act_inner,
+            bg=MAC["accent_soft"],
+            highlightbackground=MAC["border_soft"],
+            highlightthickness=1,
         )
+        self.preview_shell.pack(fill="x", pady=(12, 12))
+        preview_pad = tk.Frame(self.preview_shell, bg=MAC["accent_soft"])
+        preview_pad.pack(fill="x", padx=12, pady=12)
+        self.preview_title = tk.Label(
+            preview_pad,
+            text="尚未选卡",
+            font=ui_font(13, "bold"),
+            fg=MAC["text"],
+            bg=MAC["accent_soft"],
+            anchor="w",
+            justify="left",
+            wraplength=230,
+        )
+        self.preview_title.pack(fill="x")
+        self.preview_sub = tk.Label(
+            preview_pad,
+            text="先选机器，再搜索或筛选卡片",
+            font=ui_font(9),
+            fg=MAC["text_secondary"],
+            bg=MAC["accent_soft"],
+            anchor="w",
+            justify="left",
+            wraplength=230,
+        )
+        self.preview_sub.pack(fill="x", pady=(4, 0))
+
+        self.detail_label = tk.Label(
+            act_inner,
+            textvariable=self.detail_var,
+            font=ui_font(9),
+            fg=MAC["text_secondary"],
+            bg=MAC["card"],
+            anchor="nw",
+            justify="left",
+            wraplength=240,
+        )
+        self.detail_label.pack(anchor="nw", fill="both", expand=True)
+
         self.submit_btn = ttk.Button(
-            act_inner, text="记消费  Enter", style="Primary.TButton", command=self.submit_swipe, state="disabled"
+            act_inner, text="确认记消费  ⏎", style="Primary.TButton", command=self.submit_swipe, state="disabled"
         )
-        self.submit_btn.pack(fill="x", pady=(0, 8))
+        self.submit_btn.pack(fill="x", pady=(8, 6))
         self.batch_btn = ttk.Button(
-            act_inner, text="批量记消费", style="Primary.TButton", command=self.submit_batch, state="disabled"
+            act_inner, text="批量记消费", style="Secondary.TButton", command=self.submit_batch, state="disabled"
         )
-        self.batch_btn.pack(fill="x", pady=(0, 8))
+        self.batch_btn.pack(fill="x", pady=(0, 6))
         ttk.Button(act_inner, text="清除选择", style="Ghost.TButton", command=self._clear_selection).pack(fill="x")
         tk.Label(
             act_inner,
             text="空格勾选 · 双击提交\nCtrl+A 全选 · Esc 清除",
-            font=("Segoe UI", 8),
-            fg="#94a3b8",
-            bg="#ffffff",
+            font=ui_font(8),
+            fg=MAC["text_tertiary"],
+            bg=MAC["card"],
             justify="left",
-        ).pack(anchor="sw", pady=(20, 0))
+        ).pack(anchor="sw", pady=(14, 0))
 
         self.bind("<F5>", lambda _e: self.refresh_all())
         self.bind("<Return>", self._on_enter)
@@ -464,6 +776,38 @@ class SingleSwipeApp(tk.Tk):
         self.bind("<Control-a>", self._on_ctrl_a)
         self.bind("<Control-A>", self._on_ctrl_a)
         self.search_entry.focus_set()
+
+    def _refresh_idle_segment(self) -> None:
+        def pick(key: str) -> None:
+            if self.idle_mode.get() == key:
+                return
+            self.idle_mode.set(key)
+            self._refresh_idle_segment()
+            self._on_idle_mode_changed()
+
+        self._render_segment(
+            self.idle_seg_host,
+            [("off", "全部"), ("30", "≥1个月"), ("60", "≥2个月")],
+            self.idle_mode.get(),
+            pick,
+            "_idle_seg_widgets",
+        )
+
+    def _refresh_group_segment(self) -> None:
+        def pick(key: str) -> None:
+            if self.bill_group_filter.get() == key:
+                return
+            self.bill_group_filter.set(key)
+            self._refresh_group_segment()
+            self._on_group_filter_changed()
+
+        self._render_segment(
+            self.group_seg_host,
+            [("all", "全部"), ("1", "G1"), ("2", "G2"), ("3", "G3")],
+            self.bill_group_filter.get(),
+            pick,
+            "_group_seg_widgets",
+        )
 
     # ── prefs ───────────────────────────────────────────
     def _persist_prefs(self) -> None:
@@ -657,11 +1001,11 @@ class SingleSwipeApp(tk.Tk):
             btn = tk.Label(
                 self.brand_chip_row,
                 text=brand,
-                font=("Segoe UI", 9, "bold" if selected else "normal"),
-                fg="#ffffff" if selected else "#334155",
-                bg="#0f172a" if selected else "#e2e8f0",
-                padx=12,
-                pady=5,
+                font=ui_font(9, "bold" if selected else "normal"),
+                fg="#FFFFFF" if selected else MAC["text"],
+                bg=MAC["accent"] if selected else MAC["fill"],
+                padx=14,
+                pady=6,
                 cursor="hand2",
             )
             btn.pack(side="left", padx=(0, 6))
@@ -684,7 +1028,13 @@ class SingleSwipeApp(tk.Tk):
         groups = self._group_pos_by_brand()
         brands = [b for b, _ in groups]
         if not brands:
-            tk.Label(self.pos_board, text="没有启用的 POS", fg="#94a3b8", bg="#ffffff").pack(pady=12)
+            tk.Label(
+                self.pos_board,
+                text="没有启用的 POS",
+                font=ui_font(10),
+                fg=MAC["text_tertiary"],
+                bg=MAC["card"],
+            ).pack(pady=12)
             self._render_brand_chips([])
             return
 
@@ -697,19 +1047,22 @@ class SingleSwipeApp(tk.Tk):
 
         machines = dict(groups).get(brand, [])
         if not machines:
-            tk.Label(self.pos_board, text="该品牌下无机器", fg="#94a3b8", bg="#ffffff").pack(pady=8)
+            tk.Label(
+                self.pos_board,
+                text="该品牌下无机器",
+                font=ui_font(10),
+                fg=MAC["text_tertiary"],
+                bg=MAC["card"],
+            ).pack(pady=8)
             return
 
-        # 一行最多 6 个；超过自动换行，仍无滚动条（品牌已切分）
+        # 一行最多 6 个；超过自动换行（品牌已切分）
         cols = min(6, max(1, len(machines)))
-        mosaic = tk.Frame(self.pos_board, bg="#ffffff")
+        mosaic = tk.Frame(self.pos_board, bg=MAC["card"])
         mosaic.pack(fill="x")
         for idx, pos in enumerate(machines):
             r, c = divmod(idx, cols)
             self._build_pos_tile(mosaic, pos, r, c, cols)
-
-        # 若当前选中 POS 不在此品牌，不强制切换；高亮仅当前可见
-        self._highlight_pos_tiles()
 
     def _build_pos_tile(
         self, parent: tk.Misc, pos: dict[str, Any], row: int, col: int, total_cols: int = 4
@@ -717,8 +1070,8 @@ class SingleSwipeApp(tk.Tk):
         pos_id = int(pos["id"])
         selected = self.selected_pos_id == pos_id
         bg, border = self._machine_colors(pos.get("appearance"))
-        border = "#047857" if selected else border
-        bd = 3 if selected else 1
+        border = MAC["accent"] if selected else border
+        bd = 2 if selected else 1
 
         name = str(pos.get("name") or f"POS#{pos_id}")
         holder = self._holder_name(pos)
@@ -727,16 +1080,19 @@ class SingleSwipeApp(tk.Tk):
         tail = digits[-4:] if len(digits) >= 4 else ""
         line2 = holder if not tail else f"{holder} · {tail}"
 
-        tile = tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=bd, padx=10, pady=8)
+        tile = tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=bd, padx=12, pady=10)
         tile.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
         parent.grid_columnconfigure(col, weight=1, minsize=120, uniform="pos_tile")
 
-        lbl_name = tk.Label(tile, text=name[:14], font=("Segoe UI", 10, "bold"), fg="#0f172a", bg=bg, anchor="w")
+        lbl_name = tk.Label(tile, text=name[:14], font=ui_font(10, "bold"), fg=MAC["text"], bg=bg, anchor="w")
         lbl_name.pack(fill="x")
-        lbl_meta = tk.Label(tile, text=line2[:20], font=("Segoe UI", 8), fg="#475569", bg=bg, anchor="w")
-        lbl_meta.pack(fill="x")
-        lbl_acc = tk.Label(tile, text=settle[:18], font=("Segoe UI", 8), fg="#64748b", bg=bg, anchor="w")
+        lbl_meta = tk.Label(tile, text=line2[:20], font=ui_font(8), fg=MAC["text_secondary"], bg=bg, anchor="w")
+        lbl_meta.pack(fill="x", pady=(2, 0))
+        lbl_acc = tk.Label(tile, text=settle[:18], font=ui_font(8), fg=MAC["text_tertiary"], bg=bg, anchor="w")
         lbl_acc.pack(fill="x")
+        if selected:
+            mark = tk.Label(tile, text="已选", font=ui_font(8, "bold"), fg=MAC["accent"], bg=bg, anchor="w")
+            mark.pack(fill="x", pady=(4, 0))
 
         def on_click(_e: Any = None, pid: int = pos_id) -> None:
             self._select_pos(pid)
@@ -754,38 +1110,21 @@ class SingleSwipeApp(tk.Tk):
         self.checked_bill_ids.clear()
         # 同步品牌芯片到该机品牌
         pos = next((p for p in self.pos_machines if int(p["id"]) == pos_id), None)
-        brand_changed = False
         if pos:
             brand = self._brand_name(pos)
             if brand != self.brand_filter.get():
                 self.brand_filter.set(brand)
-                brand_changed = True
         logger.info("选择 POS id=%s (tile)", pos_id)
         self._update_pos_meta()
-        if brand_changed:
-            self._render_pos_board()
-        else:
-            self._highlight_pos_tiles()
+        # 重建磁贴以刷新「已选」标记（机器数少，成本可忽略）
+        self._render_pos_board()
         self._persist_prefs()
         self.load_dashboard()
 
     def _highlight_pos_tiles(self) -> None:
-        """只更新边框高亮，不重建看板（避免闪烁/重入）。"""
-        for pos_id, tile in list(self._pos_tile_buttons.items()):
-            try:
-                selected = self.selected_pos_id == pos_id
-                pos = next((p for p in self.pos_machines if int(p["id"]) == pos_id), None)
-                bg, border = self._machine_colors(pos.get("appearance") if pos else None)
-                tile.configure(
-                    highlightbackground="#047857" if selected else border,
-                    highlightthickness=3 if selected else 1,
-                    bg=bg,
-                )
-                for child in tile.winfo_children():
-                    if isinstance(child, tk.Label):
-                        child.configure(bg=bg)
-            except tk.TclError:
-                pass
+        """兼容旧调用：重建当前品牌磁贴选中态。"""
+        if self.pos_machines:
+            self._render_pos_board()
 
     def _render_pos_tree(self) -> None:
         """兼容旧调用名 → 磁贴看板。"""
@@ -794,12 +1133,12 @@ class SingleSwipeApp(tk.Tk):
     def _update_pos_meta(self) -> None:
         pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
         if not pos:
-            self.pos_meta_var.set("点击下方磁贴选择 POS")
+            self.pos_meta_var.set("点下方磁贴选择当前 POS")
             return
         brand = self._brand_name(pos)
         holder = self._holder_name(pos)
         bank = pos.get("settlement_bank") or pos.get("account") or "-"
-        self.pos_meta_var.set(f"当前：{pos.get('name')} · {brand} · {holder} · 结算 {bank}")
+        self.pos_meta_var.set(f"当前 {pos.get('name')}  ·  {brand}  ·  {holder}  ·  {bank}")
 
     def _selected_pos_label(self) -> str:
         pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
@@ -833,7 +1172,13 @@ class SingleSwipeApp(tk.Tk):
 
     def _on_refresh_ok(self, version: dict, pos_list: list) -> None:
         self._connected = True
-        self.pos_machines = list(pos_list or [])
+        # Form 契约：有 status 时只保留启用机（1）；旧 API 无 status 则全收
+        raw_pos = list(pos_list or [])
+        self.pos_machines = [
+            p
+            for p in raw_pos
+            if p.get("status") is None or int(p.get("status") or 0) == 1
+        ]
         name = version.get("name") or "API"
         ver = version.get("version") or "?"
         port = version.get("port") or ""
@@ -842,12 +1187,14 @@ class SingleSwipeApp(tk.Tk):
         if api_summary:
             status = f"{status} · {api_summary}"
         self.status_var.set(status)
+        self._set_status_pill(connected=True)
         logger.info(
-            "连接成功 name=%s version=%s port=%s pos_count=%s summary=%s",
+            "连接成功 name=%s version=%s port=%s pos_count=%s raw_pos=%s summary=%s",
             name,
             ver,
             port,
             len(self.pos_machines),
+            len(raw_pos),
             api_summary or "-",
         )
 
@@ -883,6 +1230,7 @@ class SingleSwipeApp(tk.Tk):
     def _on_refresh_fail(self, message: str) -> None:
         self._connected = False
         self.status_var.set(f"未连接 · {message}")
+        self._set_status_pill(connected=False)
         logger.warning("连接失败展示: %s", message)
         self.pos_machines = []
         self.cards = []
@@ -1128,7 +1476,7 @@ class SingleSwipeApp(tk.Tk):
         self._tree_iids.clear()
 
         if self.selected_pos_id is None:
-            self._set_result_title("请先点选上方机器")
+            self._set_result_title("请先完成步骤 1：选机器")
             self.summary_var.set("")
             self._update_submit_state()
             return
@@ -1140,7 +1488,7 @@ class SingleSwipeApp(tk.Tk):
 
         # 无空闲筛选时：无关键字不刷全表，防误点
         if not idle_on and not query:
-            self._set_result_title("输入尾号/卡名，或选「未消费」")
+            self._set_result_title("步骤 2：输入尾号 / 卡名，或选「该机未消费」")
             self.summary_var.set(f"库内 {len(self.cards)} 张")
             self.selected_bill_id = None
             self._update_detail()
@@ -1340,40 +1688,87 @@ class SingleSwipeApp(tk.Tk):
             return None
         return next((c for c in self.cards if int(c["bill_id"]) == int(self.selected_bill_id)), None)
 
+    def _set_status_pill(self, connected: bool | None = None, warning: bool = False) -> None:
+        """顶栏状态胶囊着色。"""
+        pill = getattr(self, "status_pill", None)
+        if pill is None:
+            return
+        try:
+            if warning:
+                pill.configure(fg=MAC["warning"], bg=MAC["warning_soft"])
+            elif connected is False:
+                pill.configure(fg=MAC["danger"], bg="#FFEBEA")
+            elif connected is True:
+                pill.configure(fg=MAC["success"], bg=MAC["success_soft"])
+        except tk.TclError:
+            pass
+
     def _update_detail(self) -> None:
         card = self._selected_card()
         if not card:
+            if hasattr(self, "preview_title"):
+                self.preview_title.configure(text="尚未选卡")
+                self.preview_sub.configure(text="先选机器，再搜索或筛选卡片")
+                try:
+                    self.preview_shell.configure(bg=MAC["accent_soft"])
+                    for w in self.preview_shell.winfo_children():
+                        w.configure(bg=MAC["accent_soft"])
+                        for c in w.winfo_children():
+                            if isinstance(c, tk.Label):
+                                c.configure(bg=MAC["accent_soft"])
+                except tk.TclError:
+                    pass
             self.detail_var.set(
-                "请检索并点选一张卡\n\n"
-                "· 卡号尾号 / 卡名检索\n"
-                "· 或选「该机 1/2 个月未消费」\n"
-                "· 勾选多张可批量记消费"
+                "操作提示\n"
+                "· 输入尾号 / 卡名即时检索\n"
+                "· 或用「该机未消费」筛出久未刷的卡\n"
+                "· 点选一行后点「确认记消费」\n"
+                "· 空格勾选多张可批量"
             )
             return
         status = card.get("status") or "ready"
         last4s = card.get("card_no_last4s") or []
         last4_text = card.get("card_no_last4") or (", ".join(last4s[:6]) if last4s else "-")
+        bank = str(card.get("bank_name") or "-")
+        cname = str(card.get("card_name") or f"#{card.get('bill_id')}")
+        person = str(card.get("person_name") or "-")
+        if hasattr(self, "preview_title"):
+            self.preview_title.configure(text=f"{bank}  ·  {cname}")
+            self.preview_sub.configure(
+                text=f"尾号 {last4_text}  ·  {person}  ·  {STATUS_LABELS.get(status, status)}"
+            )
+            # 状态色：可刷绿底，已还橙底，已刷灰底
+            if status == "ready":
+                pbg = MAC["success_soft"]
+            elif status == "repaid":
+                pbg = MAC["warning_soft"]
+            else:
+                pbg = MAC["fill"]
+            try:
+                self.preview_shell.configure(bg=pbg)
+                for w in self.preview_shell.winfo_children():
+                    w.configure(bg=pbg)
+                    for c in w.winfo_children():
+                        if isinstance(c, tk.Label):
+                            c.configure(bg=pbg)
+            except tk.TclError:
+                pass
         lines = [
-            f"{card.get('bank_name') or '-'}",
-            f"卡名：{card.get('card_name') or '-'}",
-            f"卡号：{card.get('card_no_masked') or '-'}",
-            f"尾号：{last4_text}",
-            f"持卡人：{card.get('person_name') or '-'}",
-            f"BillID：{card.get('bill_id')}",
-            f"状态：{STATUS_LABELS.get(status, status)}",
-            f"该机空闲：{self._format_idle(card)}",
-            f"该机上次：{card.get('pos_last_swipe_at') or '从未'}",
-            f"账单日：{card.get('bill_day') or '-'}",
-            f"周期：{card.get('bill_cycle_label') or '-'}",
-            f"还款：{card.get('repayment_left_label') or card.get('repayment_date_label') or '-'}",
-            f"建议：{card.get('advice') or '-'}",
+            f"卡号  {card.get('card_no_masked') or '-'}",
+            f"BillID  {card.get('bill_id')}",
+            f"该机空闲  {self._format_idle(card)}",
+            f"该机上次  {card.get('pos_last_swipe_at') or '从未'}",
+            f"账单日  {card.get('bill_day') or '-'}",
+            f"周期  {card.get('bill_cycle_label') or '-'}",
+            f"还款  {card.get('repayment_left_label') or card.get('repayment_date_label') or '-'}",
         ]
+        if card.get("advice"):
+            lines.append(f"建议  {card.get('advice')}")
         if self.checked_bill_ids:
             lines.append("")
-            lines.append(f"已勾选批量：{len(self.checked_bill_ids)} 张")
+            lines.append(f"已勾选  {len(self.checked_bill_ids)} 张")
         if self.selected_pos_id is not None:
-            lines.append("")
-            lines.append(f"目标 POS：{self._selected_pos_label()}")
+            lines.append(f"目标 POS  {self._selected_pos_label()}")
         self.detail_var.set("\n".join(lines))
 
     def _update_submit_state(self) -> None:
