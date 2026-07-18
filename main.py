@@ -233,7 +233,7 @@ class SingleSwipeApp(tk.Tk):
         self.selected_bill_id: int | None = None
         self.checked_bill_ids: set[int] = set()
         self.batch_limit = int(self.config_data.get("batch_limit") or 50)
-        self._pos_tree_iids: dict[str, int] = {}  # tree iid -> pos_id
+        self._pos_tile_buttons: dict[int, Any] = {}
         self._tree_iids: dict[str, int] = {}  # card leaf iid -> bill_id
         self._auto_job: str | None = None
         self._connected = False
@@ -254,7 +254,7 @@ class SingleSwipeApp(tk.Tk):
         self.card_group_by = tk.StringVar(value=last_card_group_by)
         self.search_var = tk.StringVar()
         self.status_var = tk.StringVar(value="未连接")
-        self.pos_meta_var = tk.StringVar(value="请在左侧按品牌选择 POS")
+        self.pos_meta_var = tk.StringVar(value="点击磁贴选择 POS")
         self.result_title_var = tk.StringVar(value="③ 检索结果")
         self.detail_var = tk.StringVar(value="请选择 POS，并输入卡号/卡名检索")
         self.summary_var = tk.StringVar(value="未选中卡片")
@@ -317,46 +317,38 @@ class SingleSwipeApp(tk.Tk):
         self.auto_combo = auto
         ttk.Label(top, textvariable=self.status_var).pack(side="left", padx=(12, 0))
 
-        # 主体：左 POS（按品牌，对齐 Web）· 中 卡列表 · 右 操作
-        main_pane = ttk.Panedwindow(self, orient=tk.HORIZONTAL)
-        main_pane.pack(fill="both", expand=True, padx=10, pady=6)
-
-        pos_panel = ttk.LabelFrame(main_pane, text="① POS（按品牌 · 对齐 Web）", width=280)
-        main_pane.add(pos_panel, weight=1)
+        # ① POS 看板：对齐 Web「按品牌分区 + 彩色磁贴」（非列表）
+        pos_panel = ttk.LabelFrame(self, text="① 按机器查询 · POS 看板（品牌分区 / 磁贴）")
+        pos_panel.pack(fill="x", padx=10, pady=(6, 0))
         pos_head = ttk.Frame(pos_panel)
-        pos_head.pack(fill="x", padx=8, pady=(8, 4))
-        ttk.Label(pos_head, text="品牌").pack(side="left")
+        pos_head.pack(fill="x", padx=10, pady=(8, 4))
+        ttk.Label(pos_head, text="按机器查询", font=("Segoe UI", 10, "bold")).pack(side="left")
+        ttk.Label(pos_head, textvariable=self.pos_meta_var, foreground="#64748b").pack(side="left", padx=(12, 0))
+        ttk.Label(pos_head, text="品牌").pack(side="right", padx=(8, 0))
         self.brand_filter = tk.StringVar(value="全部品牌")
-        self.brand_combo = ttk.Combobox(pos_head, textvariable=self.brand_filter, state="readonly", width=16)
-        self.brand_combo.pack(side="left", padx=(6, 0))
-        self.brand_combo.bind("<<ComboboxSelected>>", lambda _e: self._render_pos_tree())
-        ttk.Label(pos_panel, textvariable=self.pos_meta_var, wraplength=250).pack(fill="x", padx=8, pady=(0, 4))
-        pos_tree_wrap = ttk.Frame(pos_panel)
-        pos_tree_wrap.pack(fill="both", expand=True, padx=6, pady=(0, 8))
-        self.pos_tree = ttk.Treeview(
-            pos_tree_wrap,
-            columns=("holder", "settle"),
-            show="tree headings",
-            selectmode="browse",
-            height=16,
-        )
-        self.pos_tree.heading("#0", text="品牌 / POS")
-        self.pos_tree.heading("holder", text="持有人")
-        self.pos_tree.heading("settle", text="结算")
-        self.pos_tree.column("#0", width=140, minwidth=100)
-        self.pos_tree.column("holder", width=70, minwidth=50)
-        self.pos_tree.column("settle", width=80, minwidth=50)
-        pos_scroll = ttk.Scrollbar(pos_tree_wrap, orient="vertical", command=self.pos_tree.yview)
-        self.pos_tree.configure(yscrollcommand=pos_scroll.set)
-        self.pos_tree.pack(side="left", fill="both", expand=True)
-        pos_scroll.pack(side="right", fill="y")
-        self.pos_tree.bind("<<TreeviewSelect>>", self._on_pos_tree_select)
-        self.pos_tree.tag_configure("brand", foreground="#334155")
-        self.pos_tree.tag_configure("pos", foreground="#0f172a")
-        self.pos_tree.tag_configure("pos_selected", foreground="#047857")
+        self.brand_combo = ttk.Combobox(pos_head, textvariable=self.brand_filter, state="readonly", width=14)
+        self.brand_combo.pack(side="right")
+        self.brand_combo.bind("<<ComboboxSelected>>", lambda _e: self._render_pos_board())
 
-        right_wrap = ttk.Frame(main_pane)
-        main_pane.add(right_wrap, weight=3)
+        # 可滚动磁贴区
+        pos_canvas_wrap = ttk.Frame(pos_panel)
+        pos_canvas_wrap.pack(fill="x", padx=6, pady=(0, 8))
+        self.pos_canvas = tk.Canvas(pos_canvas_wrap, height=168, highlightthickness=0, bg="#f8fafc")
+        self.pos_hscroll = ttk.Scrollbar(pos_canvas_wrap, orient="horizontal", command=self.pos_canvas.xview)
+        self.pos_canvas.configure(xscrollcommand=self.pos_hscroll.set)
+        self.pos_hscroll.pack(side="bottom", fill="x")
+        self.pos_canvas.pack(side="top", fill="x")
+        self.pos_board = ttk.Frame(self.pos_canvas)
+        self._pos_board_window = self.pos_canvas.create_window((0, 0), window=self.pos_board, anchor="nw")
+        self.pos_board.bind(
+            "<Configure>",
+            lambda _e: self.pos_canvas.configure(scrollregion=self.pos_canvas.bbox("all")),
+        )
+        self._pos_tile_buttons: dict[int, tk.Button] = {}
+
+        # 下方：筛选 + 卡列表 + 操作
+        right_wrap = ttk.Frame(self)
+        right_wrap.pack(fill="both", expand=True, padx=10, pady=6)
 
         search_row = ttk.LabelFrame(right_wrap, text="② 检索 / 该机未消费 / 分组")
         search_row.pack(fill="x", **pad)
@@ -628,10 +620,56 @@ class SingleSwipeApp(tk.Tk):
             )
         return sorted(by_brand.items(), key=lambda kv: kv[0])
 
-    def _render_pos_tree(self) -> None:
-        for iid in self.pos_tree.get_children():
-            self.pos_tree.delete(iid)
-        self._pos_tree_iids.clear()
+    @staticmethod
+    def _machine_colors(appearance: Any) -> tuple[str, str]:
+        """对齐 Web machineColorTokens：返回 (bg, border)。"""
+        text = str(appearance or "").strip()
+        colors = [
+            ("浅红", "#ffe3e3", "#fa5252"),
+            ("深红", "#ffc9c9", "#c92a2a"),
+            ("浅橙", "#ffe8cc", "#e8590c"),
+            ("深橙", "#ffd8a8", "#d9480f"),
+            ("浅黄", "#fff9db", "#f59f00"),
+            ("深黄", "#fff3bf", "#e67700"),
+            ("浅绿", "#ebfbee", "#2f9e44"),
+            ("深绿", "#d3f9d8", "#2b8a3e"),
+            ("浅青", "#e3fafc", "#0c8599"),
+            ("深青", "#c5f6fa", "#0b7285"),
+            ("浅蓝", "#e7f5ff", "#339af0"),
+            ("深蓝", "#d0ebff", "#1c7ed6"),
+            ("天蓝", "#e7f5ff", "#228be6"),
+            ("宝蓝", "#dbe4ff", "#4263eb"),
+            ("浅紫", "#f3f0ff", "#7950f2"),
+            ("深紫", "#e5dbff", "#7048e8"),
+            ("浅粉", "#fff0f6", "#e64980"),
+            ("深粉", "#ffdeeb", "#d6336c"),
+            ("银灰", "#f1f3f5", "#868e96"),
+            ("红", "#f8d7da", "#dc3545"),
+            ("橙", "#ffe5d0", "#fd7e14"),
+            ("黄", "#fff3cd", "#997404"),
+            ("绿", "#d1e7dd", "#198754"),
+            ("青", "#cff4fc", "#0dcaf0"),
+            ("蓝", "#cfe2ff", "#0d6efd"),
+            ("紫", "#e2d9f3", "#6f42c1"),
+            ("粉", "#f8d7eb", "#d63384"),
+            ("黑", "#e9ecef", "#212529"),
+            ("白", "#f8f9fa", "#ced4da"),
+            ("灰", "#e9ecef", "#6c757d"),
+            ("银", "#eef0f1", "#868e96"),
+            ("金", "#fff3cd", "#b58100"),
+        ]
+        ordered = sorted(colors, key=lambda x: -len(x[0]))
+        for keyword, bg, border in ordered:
+            if keyword in text:
+                return bg, border
+        return "#f8f9fa", "#adb5bd"
+
+    def _render_pos_board(self) -> None:
+        """Web 风格：品牌 lane + 彩色 POS 磁贴。"""
+        for child in self.pos_board.winfo_children():
+            child.destroy()
+        self._pos_tile_buttons.clear()
+
         brand_filter = self.brand_filter.get() or "全部品牌"
         groups = self._group_pos_by_brand()
         brands = ["全部品牌"] + [b for b, _ in groups]
@@ -640,73 +678,163 @@ class SingleSwipeApp(tk.Tk):
             self.brand_filter.set("全部品牌")
             brand_filter = "全部品牌"
 
+        if not groups:
+            ttk.Label(self.pos_board, text="没有启用的 POS 机", foreground="#94a3b8").pack(padx=12, pady=24)
+            self.pos_canvas.configure(scrollregion=self.pos_canvas.bbox("all") or (0, 0, 0, 0))
+            return
+
+        # 横向排列各品牌分区（对齐 Web pos-brand-lanes）
+        lane_row = ttk.Frame(self.pos_board)
+        lane_row.pack(fill="x", padx=4, pady=4)
+
+        col = 0
         for brand, machines in groups:
             if brand_filter != "全部品牌" and brand != brand_filter:
                 continue
-            parent = self.pos_tree.insert(
-                "",
-                "end",
-                text=f"{brand}  ({len(machines)} 台)",
-                values=("", ""),
-                tags=("brand",),
-                open=True,
+            lane = tk.Frame(
+                lane_row,
+                bg="#ffffff",
+                highlightbackground="#e2e8f0",
+                highlightthickness=1,
+                padx=8,
+                pady=6,
             )
-            for pos in machines:
-                pos_id = int(pos["id"])
-                settle = str(pos.get("settlement_bank") or pos.get("account") or "-")
-                if len(settle) > 12:
-                    settle = settle[:11] + "…"
-                leaf = self.pos_tree.insert(
-                    parent,
-                    "end",
-                    text=str(pos.get("name") or f"POS#{pos_id}"),
-                    values=(self._holder_name(pos), settle),
-                    tags=("pos", "pos_selected") if self.selected_pos_id == pos_id else ("pos",),
-                )
-                self._pos_tree_iids[leaf] = pos_id
-                if self.selected_pos_id == pos_id:
-                    self.pos_tree.selection_set(leaf)
-                    self.pos_tree.focus(leaf)
-                    self.pos_tree.see(leaf)
+            lane.grid(row=0, column=col, sticky="n", padx=6, pady=2)
+            col += 1
 
-    def _on_pos_tree_select(self, _event: Any = None) -> None:
-        sel = self.pos_tree.selection()
-        if not sel:
-            return
-        iid = sel[0]
-        pos_id = self._pos_tree_iids.get(iid)
-        if pos_id is None:
-            # 点到品牌节点：不切换 POS
-            return
-        # 同一 POS 已选中时不要重绘树/重载看板，否则 selection 事件会打成死循环
+            head = tk.Frame(lane, bg="#ffffff")
+            head.pack(fill="x")
+            tk.Label(
+                head,
+                text=brand,
+                font=("Segoe UI", 10, "bold"),
+                fg="#0f172a",
+                bg="#ffffff",
+            ).pack(side="left")
+            tk.Label(
+                head,
+                text=f"{len(machines)} 台",
+                font=("Segoe UI", 9),
+                fg="#64748b",
+                bg="#ffffff",
+            ).pack(side="right")
+
+            mosaic = tk.Frame(lane, bg="#ffffff")
+            mosaic.pack(fill="x", pady=(6, 0))
+
+            # 每行最多 3 个磁贴，类似 Web mosaic
+            for idx, pos in enumerate(machines):
+                r, c = divmod(idx, 3)
+                self._build_pos_tile(mosaic, pos, r, c)
+
+        self.pos_board.update_idletasks()
+        self.pos_canvas.configure(scrollregion=self.pos_canvas.bbox("all") or (0, 0, 0, 0))
+
+    def _build_pos_tile(self, parent: tk.Misc, pos: dict[str, Any], row: int, col: int) -> None:
+        pos_id = int(pos["id"])
+        selected = self.selected_pos_id == pos_id
+        bg, border = self._machine_colors(pos.get("appearance"))
+        if selected:
+            border = "#047857"
+            relief = "solid"
+            bd = 3
+        else:
+            relief = "solid"
+            bd = 1
+
+        name = str(pos.get("name") or f"POS#{pos_id}")
+        brand = self._brand_name(pos)
+        holder = self._holder_name(pos)
+        settle = str(pos.get("settlement_bank") or pos.get("account") or "未填结算")
+        digits = re.sub(r"\D+", "", str(pos.get("account") or pos.get("holder_phone") or ""))
+        tail = digits[-4:] if len(digits) >= 4 else ""
+        account_label = f"{settle}" + (f" · {tail}" if tail else "")
+
+        # 磁贴：三行文字，外观色底（对齐 Web tile）
+        tile = tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=bd, padx=8, pady=6)
+        tile.grid(row=row, column=col, padx=4, pady=4, sticky="nsew")
+        parent.grid_columnconfigure(col, weight=1, minsize=148)
+
+        lbl_name = tk.Label(
+            tile,
+            text=name[:16],
+            font=("Segoe UI", 10, "bold"),
+            fg="#0f172a",
+            bg=bg,
+            anchor="w",
+            justify="left",
+        )
+        lbl_name.pack(fill="x")
+        lbl_meta = tk.Label(
+            tile,
+            text=f"{brand} · {holder}"[:22],
+            font=("Segoe UI", 8),
+            fg="#475569",
+            bg=bg,
+            anchor="w",
+        )
+        lbl_meta.pack(fill="x")
+        lbl_acc = tk.Label(
+            tile,
+            text=account_label[:24],
+            font=("Segoe UI", 8),
+            fg="#64748b",
+            bg=bg,
+            anchor="w",
+        )
+        lbl_acc.pack(fill="x")
+
+        def on_click(_e: Any = None, pid: int = pos_id) -> None:
+            self._select_pos(pid)
+
+        for w in (tile, lbl_name, lbl_meta, lbl_acc):
+            w.bind("<Button-1>", on_click)
+            w.configure(cursor="hand2")
+        self._pos_tile_buttons[pos_id] = tile  # type: ignore[assignment]
+
+    def _select_pos(self, pos_id: int) -> None:
         if self.selected_pos_id == pos_id:
             return
         self.selected_pos_id = pos_id
         self.selected_bill_id = None
         self.checked_bill_ids.clear()
-        logger.info("选择 POS id=%s (tree)", pos_id)
+        logger.info("选择 POS id=%s (tile)", pos_id)
         self._update_pos_meta()
-        # 仅更新标签高亮，避免整树 rebuild 再次触发 <<TreeviewSelect>>
-        for leaf, pid in self._pos_tree_iids.items():
-            try:
-                tags = ("pos", "pos_selected") if pid == pos_id else ("pos",)
-                self.pos_tree.item(leaf, tags=tags)
-            except tk.TclError:
-                pass
+        self._highlight_pos_tiles()
         self._persist_prefs()
         self.load_dashboard()
+
+    def _highlight_pos_tiles(self) -> None:
+        """只更新边框高亮，不重建看板（避免闪烁/重入）。"""
+        for pos_id, tile in list(self._pos_tile_buttons.items()):
+            try:
+                selected = self.selected_pos_id == pos_id
+                pos = next((p for p in self.pos_machines if int(p["id"]) == pos_id), None)
+                bg, border = self._machine_colors(pos.get("appearance") if pos else None)
+                tile.configure(
+                    highlightbackground="#047857" if selected else border,
+                    highlightthickness=3 if selected else 1,
+                    bg=bg,
+                )
+                for child in tile.winfo_children():
+                    if isinstance(child, tk.Label):
+                        child.configure(bg=bg)
+            except tk.TclError:
+                pass
+
+    def _render_pos_tree(self) -> None:
+        """兼容旧调用名 → 磁贴看板。"""
+        self._render_pos_board()
 
     def _update_pos_meta(self) -> None:
         pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
         if not pos:
-            self.pos_meta_var.set("请在左侧按品牌选择 POS")
+            self.pos_meta_var.set("点击下方磁贴选择 POS")
             return
         brand = self._brand_name(pos)
         holder = self._holder_name(pos)
         bank = pos.get("settlement_bank") or pos.get("account") or "-"
-        self.pos_meta_var.set(
-            f"当前：{pos.get('name')} · {brand} · {holder} · 结算 {bank}"
-        )
+        self.pos_meta_var.set(f"当前：{pos.get('name')} · {brand} · {holder} · 结算 {bank}")
 
     def _selected_pos_label(self) -> str:
         pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
