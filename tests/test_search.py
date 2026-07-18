@@ -34,6 +34,20 @@ class SearchScoreTests(unittest.TestCase):
     def setUp(self) -> None:
         # 直接测评分函数：挂到假实例上
         self.helper = object.__new__(app.SingleSwipeApp)
+        self.helper.idle_mode = type("V", (), {"get": lambda _s: "off"})()
+
+    def test_idle_filter_never_swiped(self) -> None:
+        self.helper.idle_mode = type("V", (), {"get": lambda _s: "30"})()
+        card = {"pos_idle_days": None, "pos_last_swipe_at": None}
+        self.assertTrue(self.helper._card_idle_ok(card))
+
+    def test_idle_filter_days(self) -> None:
+        self.helper.idle_mode = type("V", (), {"get": lambda _s: "30"})()
+        self.assertTrue(self.helper._card_idle_ok({"pos_idle_days": 45}))
+        self.assertFalse(self.helper._card_idle_ok({"pos_idle_days": 10}))
+        self.helper.idle_mode = type("V", (), {"get": lambda _s: "60"})()
+        self.assertTrue(self.helper._card_idle_ok({"pos_idle_days": 60}))
+        self.assertFalse(self.helper._card_idle_ok({"pos_idle_days": 59}))
 
     def test_digits_only(self) -> None:
         self.assertEqual(app.digits_only("尾号-8899"), "8899")
@@ -139,6 +153,7 @@ class SearchScoreTests(unittest.TestCase):
 
     def test_matched_cards_order(self) -> None:
         helper = object.__new__(app.SingleSwipeApp)
+        helper.idle_mode = type("V", (), {"get": lambda _s: "off"})()
         helper.cards = [
             {
                 "bill_id": 1,
