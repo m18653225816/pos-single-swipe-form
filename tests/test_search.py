@@ -63,6 +63,48 @@ class SearchScoreTests(unittest.TestCase):
         self.assertIsNotNone(score)
         self.assertGreaterEqual(score or 0, 800)
 
+    def test_real_card_no_last4(self) -> None:
+        card = {
+            "bill_id": 16,
+            "card_name": "日本樱花卡金7933",
+            "bank_name": "建行",
+            "person_name": "王会颖",
+            "person_company": "",
+            "card_no": "6221000011117933",
+            "card_no_last4": "7933",
+            "card_nos": ["6221000011117933"],
+            "card_no_last4s": ["7933"],
+        }
+        score = self.helper._card_search_score(card, "7933")
+        self.assertIsNotNone(score)
+        self.assertGreaterEqual(score or 0, 1040)
+
+    def test_real_card_no_full(self) -> None:
+        card = {
+            "bill_id": 13,
+            "card_name": "黑牡丹白金卡",
+            "bank_name": "工行",
+            "person_name": "王会颖",
+            "person_company": "",
+            "card_no": "5240111122228164",
+            "card_no_last4": "8164",
+            "card_nos": ["5240111122228164"],
+            "card_no_last4s": ["8164"],
+        }
+        # 卡名无数字时，仅靠 CardName 搜不到尾号
+        no_cc = {
+            **card,
+            "card_no": None,
+            "card_no_last4": None,
+            "card_nos": [],
+            "card_no_last4s": [],
+        }
+        self.assertIsNone(self.helper._card_search_score(no_cc, "8164"))
+        # 有 CreditCard 卡号字段后可搜
+        score = self.helper._card_search_score(card, "8164")
+        self.assertIsNotNone(score)
+        self.assertGreaterEqual(score or 0, 1040)
+
     def test_bill_id(self) -> None:
         card = {
             "bill_id": 12345,

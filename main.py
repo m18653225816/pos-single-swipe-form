@@ -316,7 +316,7 @@ class SingleSwipeApp(tk.Tk):
         ttk.Button(s_inner, text="清空 Esc", command=self._clear_search).pack(side="left", padx=(6, 0))
         ttk.Label(
             s_inner,
-            text="支持：卡名/卡号片段、银行、持卡人、BillID",
+            text="支持：卡号尾号/全号、卡名、银行、持卡人、BillID",
             foreground="#64748b",
         ).pack(side="left", padx=(12, 0))
         self.search_var.trace_add("write", lambda *_: self._schedule_search())
@@ -327,20 +327,26 @@ class SingleSwipeApp(tk.Tk):
         list_frame = ttk.LabelFrame(body, text=self.result_title_var.get())
         self.list_frame = list_frame
         list_frame.pack(side="left", fill="both", expand=True)
-        columns = ("bank", "card", "person", "status", "repay", "bill")
+        columns = ("bank", "card", "last4", "person", "status", "repay", "bill")
         self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", selectmode="browse")
         headings = {
             "bank": "银行",
-            "card": "卡名/卡号",
+            "card": "卡名",
+            "last4": "卡号尾号",
             "person": "持卡人",
             "status": "状态",
             "repay": "还款提示",
             "bill": "BillID",
         }
-        widths = {"bank": 120, "card": 140, "person": 90, "status": 56, "repay": 110, "bill": 70}
+        widths = {"bank": 110, "card": 130, "last4": 72, "person": 80, "status": 56, "repay": 100, "bill": 64}
         for col in columns:
             self.tree.heading(col, text=headings[col])
-            self.tree.column(col, width=widths[col], anchor="center" if col in ("status", "bill") else "w", minwidth=40)
+            self.tree.column(
+                col,
+                width=widths[col],
+                anchor="center" if col in ("status", "bill", "last4") else "w",
+                minwidth=40,
+            )
         scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=8)
@@ -625,7 +631,12 @@ class SingleSwipeApp(tk.Tk):
         self.search_entry.focus_set()
 
     def _card_search_score(self, card: dict[str, Any], query: str) -> int | None:
-        """返回匹配分（越大越靠前）；不匹配返回 None。无查询时返回 0。"""
+        """返回匹配分（越大越靠前）；不匹配返回 None。无查询时返回 0。
+
+        卡号说明：
+        - Bill.CardName 多为产品名（如「大莱白金卡」），不一定含数字
+        - 真实卡号来自 API 的 card_no / card_nos / card_no_last4(s)（CreditCard 表）
+        """
         q = normalize_query(query)
         if not q:
             return 0
@@ -635,6 +646,14 @@ class SingleSwipeApp(tk.Tk):
         person = str(card.get("person_name") or "")
         bill_id = str(card.get("bill_id") or "")
         company = str(card.get("person_company") or "")
+        best_no = str(card.get("card_no") or "")
+        best_last4 = str(card.get("card_no_last4") or "")
+        all_nos = [str(x) for x in (card.get("card_nos") or []) if x]
+        all_last4s = [str(x) for x in (card.get("card_no_last4s") or []) if x]
+        if best_no and best_no not in all_nos:
+            all_nos.append(best_no)
+        if best_last4 and best_last4 not in all_last4s:
+            all_last4s.append(best_last4)
 
         name_l = card_name.lower()
         bank_l = bank.lower()
@@ -645,11 +664,28 @@ class SingleSwipeApp(tk.Tk):
         bill_digits = digits_only(bill_id)
 
         score = 0
-        # 卡名 / 卡号（CardName 字段常作卡标识）
+        # —— 真实卡号（优先）——
+        if q_digits and len(q_digits) >= 4:
+            for no in all_nos:
+                no_d = digits_only(no)
+                if not no_d:
+                    continue
+                if q_digits == no_d:
+                    score = max(score, 1100)
+                elif no_d.endswith(q_digits):
+                    score = max(score, 1050 if len(q_digits) >= 4 else 900)
+                elif q_digits in no_d and len(q_digits) >= 6:
+                    score = max(score, 980)
+            for last4 in all_last4s:
+                if q_digits == last4 or (len(q_digits) == 4 and q_digits == last4):
+                    score = max(score, 1040)
+                elif last4.endswith(q_digits) and len(q_digits) >= 3:
+                    score = max(score, 900)
+
+        # 卡名 CardName
         if q == name_l:
             score = max(score, 1000)
         elif q_digits and name_digits and name_digits == q_digits:
-            # 纯数字卡名优先；带汉字但数字恰好全等次之
             pure = name_digits == card_name.strip() or name_l == q_digits
             score = max(score, 980 if pure else 860)
         if name_l.startswith(q) and q:
@@ -672,8 +708,7 @@ class SingleSwipeApp(tk.Tk):
             score = max(score, 480)
         if q in company_l:
             score = max(score, 300)
-        # 组合：银行+片段
-        hay = f"{bank_l} {name_l} {person_l} {bill_id} {company_l}"
+        hay = f"{bank_l} {name_l} {person_l} {bill_id} {company_l} {best_last4}"
         if score == 0 and q in hay:
             score = 200
 
@@ -723,12 +758,20 @@ class SingleSwipeApp(tk.Tk):
             bill_id = int(card["bill_id"])
             status = card.get("status") or "ready"
             repay = card.get("repayment_left_label") or card.get("repayment_date_label") or ""
+            last4 = card.get("card_no_last4") or ""
+            if not last4:
+                last4s = card.get("card_no_last4s") or []
+                if len(last4s) == 1:
+                    last4 = last4s[0]
+                elif len(last4s) > 1:
+                    last4 = f"{last4s[0]}…"
             iid = self.tree.insert(
                 "",
                 "end",
                 values=(
                     card.get("bank_name") or "",
                     card.get("card_name") or f"#{bill_id}",
+                    last4 or "-",
                     card.get("person_name") or "",
                     STATUS_LABELS.get(status, status),
                     repay,
@@ -785,9 +828,13 @@ class SingleSwipeApp(tk.Tk):
             self.detail_var.set("请检索并点选一张卡\n\n支持卡名、卡号片段、\n银行、持卡人、BillID")
             return
         status = card.get("status") or "ready"
+        last4s = card.get("card_no_last4s") or []
+        last4_text = card.get("card_no_last4") or (", ".join(last4s[:6]) if last4s else "-")
         lines = [
             f"{card.get('bank_name') or '-'}",
             f"卡名：{card.get('card_name') or '-'}",
+            f"卡号：{card.get('card_no_masked') or '-'}",
+            f"尾号：{last4_text}",
             f"持卡人：{card.get('person_name') or '-'}",
             f"BillID：{card.get('bill_id')}",
             f"状态：{STATUS_LABELS.get(status, status)}",
