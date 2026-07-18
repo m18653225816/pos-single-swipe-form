@@ -678,15 +678,21 @@ class SingleSwipeApp(tk.Tk):
         if pos_id is None:
             # 点到品牌节点：不切换 POS
             return
-        if self.selected_pos_id == pos_id and self.cards:
-            self._update_pos_meta()
+        # 同一 POS 已选中时不要重绘树/重载看板，否则 selection 事件会打成死循环
+        if self.selected_pos_id == pos_id:
             return
         self.selected_pos_id = pos_id
         self.selected_bill_id = None
         self.checked_bill_ids.clear()
         logger.info("选择 POS id=%s (tree)", pos_id)
         self._update_pos_meta()
-        self._render_pos_tree()  # refresh selected tag
+        # 仅更新标签高亮，避免整树 rebuild 再次触发 <<TreeviewSelect>>
+        for leaf, pid in self._pos_tree_iids.items():
+            try:
+                tags = ("pos", "pos_selected") if pid == pos_id else ("pos",)
+                self.pos_tree.item(leaf, tags=tags)
+            except tk.TclError:
+                pass
         self._persist_prefs()
         self.load_dashboard()
 
