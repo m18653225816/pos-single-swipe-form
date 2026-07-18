@@ -274,170 +274,154 @@ class SingleSwipeApp(tk.Tk):
 
     # ── UI ──────────────────────────────────────────────
     def _build_ui(self) -> None:
-        pad = {"padx": 10, "pady": 6}
+        self.configure(bg="#f1f5f9")
         style = ttk.Style(self)
         try:
-            style.configure("Treeview", rowheight=32)
-            style.configure("Primary.TButton", padding=(14, 8))
-            style.configure("Version.TLabel", foreground="#64748b", font=("Segoe UI", 9))
-            style.configure("VersionStrong.TLabel", foreground="#334155", font=("Segoe UI", 9, "bold"))
-            style.configure("Detail.TLabel", foreground="#0f172a", font=("Segoe UI", 11))
-            style.configure("Search.TEntry", padding=6)
+            style.theme_use("clam")
+            style.configure(".", background="#f1f5f9", font=("Segoe UI", 10))
+            style.configure("TFrame", background="#f1f5f9")
+            style.configure("TLabel", background="#f1f5f9", foreground="#0f172a")
+            style.configure("TLabelframe", background="#ffffff", borderwidth=0)
+            style.configure("TLabelframe.Label", background="#ffffff", foreground="#64748b", font=("Segoe UI", 9))
+            style.configure("Card.TFrame", background="#ffffff")
+            style.configure("Treeview", rowheight=34, font=("Segoe UI", 10), fieldbackground="#ffffff")
+            style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"), background="#f8fafc")
+            style.configure("Primary.TButton", padding=(16, 10), font=("Segoe UI", 10, "bold"))
+            style.configure("Ghost.TButton", padding=(10, 6))
+            style.configure("Title.TLabel", font=("Segoe UI", 13, "bold"), background="#f1f5f9")
+            style.configure("Muted.TLabel", foreground="#64748b", background="#f1f5f9", font=("Segoe UI", 9))
+            style.configure("Meta.TLabel", foreground="#334155", background="#ffffff", font=("Segoe UI", 9))
+            style.configure("Detail.TLabel", foreground="#0f172a", background="#ffffff", font=("Segoe UI", 10))
+            style.configure("Status.TLabel", foreground="#047857", background="#f1f5f9", font=("Segoe UI", 9))
+            style.map("Treeview", background=[("selected", "#dbeafe")], foreground=[("selected", "#0f172a")])
         except tk.TclError:
             pass
 
-        version_row = ttk.Frame(self)
-        version_row.pack(fill="x", padx=10, pady=(8, 0))
-        ttk.Label(version_row, text=f"v{self.app_version}", style="VersionStrong.TLabel").pack(side="left")
-        ttk.Label(version_row, text="·", style="Version.TLabel").pack(side="left", padx=6)
-        ttk.Label(version_row, text=self.release_summary, style="Version.TLabel").pack(
-            side="left", fill="x", expand=True
-        )
+        # 顶栏：标题 + 状态 + 少量动作（干净）
+        header = ttk.Frame(self)
+        header.pack(fill="x", padx=16, pady=(12, 8))
+        ttk.Label(header, text=f"单卡消费  v{self.app_version}", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, textvariable=self.status_var, style="Status.TLabel").pack(side="left", padx=(14, 0))
+        ttk.Button(header, text="日志", style="Ghost.TButton", command=self._open_log_clicked).pack(side="right")
+        ttk.Button(header, text="刷新 F5", style="Ghost.TButton", command=self.refresh_all).pack(side="right", padx=(0, 6))
 
-        top = ttk.Frame(self)
-        top.pack(fill="x", **pad)
-        ttk.Label(top, text="API").pack(side="left")
-        self.api_entry = ttk.Entry(top, width=34)
+        # API 折叠为单行小字（需要时再改）
+        api_row = ttk.Frame(self)
+        api_row.pack(fill="x", padx=16, pady=(0, 6))
+        ttk.Label(api_row, text="API", style="Muted.TLabel").pack(side="left")
+        self.api_entry = ttk.Entry(api_row, width=36)
         self.api_entry.insert(0, self.api.base_url)
         self.api_entry.pack(side="left", padx=(6, 6))
-        ttk.Button(top, text="刷新 F5", command=self.refresh_all).pack(side="left")
-        ttk.Button(top, text="保存配置", command=self._save_prefs_clicked).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="打开日志", command=self._open_log_clicked).pack(side="left", padx=(6, 0))
-        ttk.Label(top, text="自动刷新").pack(side="left", padx=(12, 4))
-        auto = ttk.Combobox(
-            top,
-            width=8,
-            state="readonly",
-            values=["关", "30秒", "60秒", "120秒"],
-        )
-        auto.pack(side="left")
+        ttk.Button(api_row, text="保存", style="Ghost.TButton", command=self._save_prefs_clicked).pack(side="left")
+        self.auto_combo = ttk.Combobox(api_row, width=6, state="readonly", values=["关", "30秒", "60秒", "120秒"])
         sec = int(self.auto_refresh_var.get() or 0)
-        auto.set({0: "关", 30: "30秒", 60: "60秒", 120: "120秒"}.get(sec, "关"))
-        auto.bind("<<ComboboxSelected>>", lambda _e: self._on_auto_refresh_changed(auto.get()))
-        self.auto_combo = auto
-        ttk.Label(top, textvariable=self.status_var).pack(side="left", padx=(12, 0))
+        self.auto_combo.set({0: "关", 30: "30秒", 60: "60秒", 120: "120秒"}.get(sec, "关"))
+        self.auto_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_auto_refresh_changed(self.auto_combo.get()))
+        # 自动刷新默认隐藏在配置里，不占主视觉
+        self.auto_combo.pack_forget()
 
-        # ① POS 看板：对齐 Web「按品牌分区 + 彩色磁贴」（非列表）
-        pos_panel = ttk.LabelFrame(self, text="① 按机器查询 · POS 看板（品牌分区 / 磁贴）")
-        pos_panel.pack(fill="x", padx=10, pady=(6, 0))
-        pos_head = ttk.Frame(pos_panel)
-        pos_head.pack(fill="x", padx=10, pady=(8, 4))
-        ttk.Label(pos_head, text="按机器查询", font=("Segoe UI", 10, "bold")).pack(side="left")
-        ttk.Label(pos_head, textvariable=self.pos_meta_var, foreground="#64748b").pack(side="left", padx=(12, 0))
-        ttk.Label(pos_head, text="品牌").pack(side="right", padx=(8, 0))
-        self.brand_filter = tk.StringVar(value="全部品牌")
-        self.brand_combo = ttk.Combobox(pos_head, textvariable=self.brand_filter, state="readonly", width=14)
-        self.brand_combo.pack(side="right")
-        self.brand_combo.bind("<<ComboboxSelected>>", lambda _e: self._render_pos_board())
+        # ① 选机器：品牌芯片 + 当前品牌磁贴（无滚动条）
+        pos_card = tk.Frame(self, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1)
+        pos_card.pack(fill="x", padx=16, pady=(0, 10))
+        pos_inner = tk.Frame(pos_card, bg="#ffffff")
+        pos_inner.pack(fill="x", padx=14, pady=12)
 
-        # 可滚动磁贴区
-        pos_canvas_wrap = ttk.Frame(pos_panel)
-        pos_canvas_wrap.pack(fill="x", padx=6, pady=(0, 8))
-        self.pos_canvas = tk.Canvas(pos_canvas_wrap, height=168, highlightthickness=0, bg="#f8fafc")
-        self.pos_hscroll = ttk.Scrollbar(pos_canvas_wrap, orient="horizontal", command=self.pos_canvas.xview)
-        self.pos_canvas.configure(xscrollcommand=self.pos_hscroll.set)
-        self.pos_hscroll.pack(side="bottom", fill="x")
-        self.pos_canvas.pack(side="top", fill="x")
-        self.pos_board = ttk.Frame(self.pos_canvas)
-        self._pos_board_window = self.pos_canvas.create_window((0, 0), window=self.pos_board, anchor="nw")
-        self.pos_board.bind(
-            "<Configure>",
-            lambda _e: self.pos_canvas.configure(scrollregion=self.pos_canvas.bbox("all")),
+        pos_title = tk.Frame(pos_inner, bg="#ffffff")
+        pos_title.pack(fill="x")
+        tk.Label(pos_title, text="选机器", font=("Segoe UI", 11, "bold"), fg="#0f172a", bg="#ffffff").pack(side="left")
+        tk.Label(pos_title, textvariable=self.pos_meta_var, font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(
+            side="left", padx=(12, 0)
         )
-        self._pos_tile_buttons: dict[int, tk.Button] = {}
 
-        # 下方：筛选 + 卡列表 + 操作
-        right_wrap = ttk.Frame(self)
-        right_wrap.pack(fill="both", expand=True, padx=10, pady=6)
+        self.brand_filter = tk.StringVar(value="")
+        self.brand_chip_row = tk.Frame(pos_inner, bg="#ffffff")
+        self.brand_chip_row.pack(fill="x", pady=(10, 8))
+        self._brand_chip_widgets: list[tk.Widget] = []
 
-        search_row = ttk.LabelFrame(right_wrap, text="② 检索 / 该机未消费 / 分组")
-        search_row.pack(fill="x", **pad)
-        idle_inner = ttk.Frame(search_row)
-        idle_inner.pack(fill="x", padx=8, pady=(8, 0))
-        ttk.Label(idle_inner, text="空闲").pack(side="left")
-        for key, label in IDLE_MODES:
+        self.pos_board = tk.Frame(pos_inner, bg="#ffffff")
+        self.pos_board.pack(fill="x")
+        self._pos_tile_buttons: dict[int, Any] = {}
+
+        # ② 工具条：一行筛完
+        tools = tk.Frame(self, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1)
+        tools.pack(fill="x", padx=16, pady=(0, 10))
+        tools_inner = tk.Frame(tools, bg="#ffffff")
+        tools_inner.pack(fill="x", padx=12, pady=10)
+
+        row1 = tk.Frame(tools_inner, bg="#ffffff")
+        row1.pack(fill="x")
+        tk.Label(row1, text="未消费", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(side="left")
+        for key, label in (("off", "全部"), ("30", "≥1个月"), ("60", "≥2个月")):
             ttk.Radiobutton(
-                idle_inner,
-                text=label,
-                value=key,
-                variable=self.idle_mode,
-                command=self._on_idle_mode_changed,
-            ).pack(side="left", padx=(6, 0))
-        group_inner = ttk.Frame(search_row)
-        group_inner.pack(fill="x", padx=8, pady=(4, 0))
-        ttk.Label(group_inner, text="账单组").pack(side="left")
+                row1, text=label, value=key, variable=self.idle_mode, command=self._on_idle_mode_changed
+            ).pack(side="left", padx=(8, 0))
+
+        tk.Label(row1, text="  分组", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(side="left", padx=(16, 0))
         for key, label in (("all", "全部"), ("1", "G1"), ("2", "G2"), ("3", "G3")):
             ttk.Radiobutton(
-                group_inner,
-                text=label,
-                value=key,
-                variable=self.bill_group_filter,
-                command=self._on_group_filter_changed,
+                row1, text=label, value=key, variable=self.bill_group_filter, command=self._on_group_filter_changed
             ).pack(side="left", padx=(6, 0))
-        ttk.Label(group_inner, text="  展示分组").pack(side="left", padx=(12, 0))
+
+        row2 = tk.Frame(tools_inner, bg="#ffffff")
+        row2.pack(fill="x", pady=(8, 0))
+        tk.Label(row2, text="搜索", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(side="left")
+        self.search_entry = ttk.Entry(row2, textvariable=self.search_var, width=28)
+        self.search_entry.pack(side="left", padx=(8, 8), ipady=3)
+        ttk.Button(row2, text="清空", style="Ghost.TButton", command=self._clear_search).pack(side="left")
+        ttk.Button(row2, text="全选", style="Ghost.TButton", command=self._select_all_visible).pack(side="left", padx=(6, 0))
+        ttk.Button(row2, text="取消勾选", style="Ghost.TButton", command=self._clear_checks).pack(side="left", padx=(6, 0))
         self.group_by_combo = ttk.Combobox(
-            group_inner,
-            state="readonly",
-            width=12,
-            values=["账单组 G1-3", "按银行", "按持卡人", "不分组"],
+            row2, state="readonly", width=11, values=["按账单组", "按银行", "按持卡人", "平铺"]
         )
-        self.group_by_combo.pack(side="left", padx=(6, 0))
-        _gmap = {"bill_group": "账单组 G1-3", "bank": "按银行", "person": "按持卡人", "none": "不分组"}
-        self.group_by_combo.set(_gmap.get(self.card_group_by.get(), "账单组 G1-3"))
+        _gmap = {"bill_group": "按账单组", "bank": "按银行", "person": "按持卡人", "none": "平铺"}
+        self.group_by_combo.set(_gmap.get(self.card_group_by.get(), "按账单组"))
         self.group_by_combo.bind("<<ComboboxSelected>>", self._on_group_by_changed)
-        s_inner = ttk.Frame(search_row)
-        s_inner.pack(fill="x", padx=8, pady=8)
-        ttk.Label(s_inner, text="关键字").pack(side="left")
-        self.search_entry = ttk.Entry(s_inner, textvariable=self.search_var, width=22, style="Search.TEntry")
-        self.search_entry.pack(side="left", padx=(8, 8), ipady=4)
-        ttk.Button(s_inner, text="搜索", command=self._apply_search_now).pack(side="left")
-        ttk.Button(s_inner, text="清空", command=self._clear_search).pack(side="left", padx=(6, 0))
-        ttk.Button(s_inner, text="全选当前组", command=self._select_all_visible).pack(side="left", padx=(10, 0))
-        ttk.Button(s_inner, text="清空勾选", command=self._clear_checks).pack(side="left", padx=(6, 0))
+        self.group_by_combo.pack(side="right")
+        tk.Label(row2, text="排列", font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(side="right", padx=(0, 6))
         self.search_var.trace_add("write", lambda *_: self._schedule_search())
 
-        body = ttk.Frame(right_wrap)
-        body.pack(fill="both", expand=True, **pad)
+        # ③ 主区：卡列表 + 右侧固定操作（无列表滚动条，用鼠标滚轮）
+        main = tk.Frame(self, bg="#f1f5f9")
+        main.pack(fill="both", expand=True, padx=16, pady=(0, 8))
 
-        list_frame = ttk.LabelFrame(body, text=self.result_title_var.get())
-        self.list_frame = list_frame
-        list_frame.pack(side="left", fill="both", expand=True)
-        columns = ("check", "bank", "card", "last4", "idle", "person", "status", "bill")
-        self.tree = ttk.Treeview(list_frame, columns=columns, show="tree headings", selectmode="browse")
+        list_card = tk.Frame(main, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1)
+        list_card.pack(side="left", fill="both", expand=True)
+        list_head = tk.Frame(list_card, bg="#ffffff")
+        list_head.pack(fill="x", padx=12, pady=(10, 4))
+        self.list_title_lbl = tk.Label(
+            list_head, textvariable=self.result_title_var, font=("Segoe UI", 10, "bold"), fg="#0f172a", bg="#ffffff"
+        )
+        self.list_title_lbl.pack(side="left")
+        tk.Label(list_head, textvariable=self.summary_var, font=("Segoe UI", 9), fg="#64748b", bg="#ffffff").pack(
+            side="right"
+        )
+
+        columns = ("check", "bank", "card", "last4", "idle", "person", "status")
+        self.tree = ttk.Treeview(list_card, columns=columns, show="tree headings", selectmode="browse", height=14)
+        self.list_frame = list_card  # 兼容 _set_result_title
         headings = {
             "check": "选",
             "bank": "银行",
             "card": "卡名",
             "last4": "尾号",
-            "idle": "该机空闲",
+            "idle": "空闲",
             "person": "持卡人",
             "status": "状态",
-            "bill": "BillID",
         }
-        widths = {
-            "check": 36,
-            "bank": 90,
-            "card": 110,
-            "last4": 56,
-            "idle": 80,
-            "person": 64,
-            "status": 48,
-            "bill": 54,
-        }
-        self.tree.heading("#0", text="分组")
-        self.tree.column("#0", width=88, minwidth=60)
+        widths = {"check": 36, "bank": 100, "card": 130, "last4": 56, "idle": 72, "person": 72, "status": 48}
+        self.tree.heading("#0", text="")
+        self.tree.column("#0", width=72, minwidth=56, stretch=False)
         for col in columns:
             self.tree.heading(col, text=headings[col])
             self.tree.column(
                 col,
                 width=widths[col],
-                anchor="center" if col in ("check", "status", "bill", "last4", "idle") else "w",
-                minwidth=32,
+                anchor="center" if col in ("check", "last4", "idle", "status") else "w",
+                stretch=col in ("bank", "card", "person"),
             )
-        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=8)
-        scroll.pack(side="right", fill="y", padx=(0, 8), pady=8)
+        self.tree.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        # 无滚动条：鼠标滚轮翻页
+        self.tree.bind("<MouseWheel>", lambda e: self.tree.yview_scroll(int(-1 * (e.delta / 120)), "units"))
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-1>", self._on_tree_double)
@@ -447,42 +431,32 @@ class SingleSwipeApp(tk.Tk):
         self.tree.tag_configure("ready", foreground="#047857")
         self.tree.tag_configure("group", foreground="#475569")
 
-        detail_frame = ttk.LabelFrame(body, text="④ 操作")
-        detail_frame.pack(side="right", fill="y", padx=(10, 0))
-        detail_frame.configure(width=280)
-        detail_inner = ttk.Frame(detail_frame)
-        detail_inner.pack(fill="both", expand=True, padx=12, pady=12)
-        ttk.Label(detail_inner, textvariable=self.detail_var, style="Detail.TLabel", wraplength=260, justify="left").pack(
-            anchor="nw", fill="x"
+        action = tk.Frame(main, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1, width=260)
+        action.pack(side="right", fill="y", padx=(10, 0))
+        action.pack_propagate(False)
+        act_inner = tk.Frame(action, bg="#ffffff")
+        act_inner.pack(fill="both", expand=True, padx=14, pady=14)
+        tk.Label(act_inner, text="操作", font=("Segoe UI", 11, "bold"), fg="#0f172a", bg="#ffffff").pack(anchor="w")
+        ttk.Label(act_inner, textvariable=self.detail_var, style="Detail.TLabel", wraplength=220, justify="left").pack(
+            anchor="nw", fill="x", pady=(8, 12)
         )
-        ttk.Separator(detail_inner, orient="horizontal").pack(fill="x", pady=12)
         self.submit_btn = ttk.Button(
-            detail_inner,
-            text="确认记消费 (Enter)",
-            style="Primary.TButton",
-            command=self.submit_swipe,
-            state="disabled",
+            act_inner, text="记消费  Enter", style="Primary.TButton", command=self.submit_swipe, state="disabled"
         )
         self.submit_btn.pack(fill="x", pady=(0, 8))
         self.batch_btn = ttk.Button(
-            detail_inner,
-            text="批量记消费（勾选）",
-            style="Primary.TButton",
-            command=self.submit_batch,
-            state="disabled",
+            act_inner, text="批量记消费", style="Primary.TButton", command=self.submit_batch, state="disabled"
         )
         self.batch_btn.pack(fill="x", pady=(0, 8))
-        ttk.Button(detail_inner, text="取消选中/勾选", command=self._clear_selection).pack(fill="x")
-
-        bottom = ttk.Frame(self)
-        bottom.pack(fill="x", **pad)
-        ttk.Label(bottom, textvariable=self.summary_var).pack(side="left")
-        hint = ttk.Label(
-            bottom,
-            text="F5 刷新 · 空格勾选 · Ctrl+A 全选 · Enter 提交 · Esc 清空",
-            foreground="#6b7280",
-        )
-        hint.pack(side="right")
+        ttk.Button(act_inner, text="清除选择", style="Ghost.TButton", command=self._clear_selection).pack(fill="x")
+        tk.Label(
+            act_inner,
+            text="空格勾选 · 双击提交\nCtrl+A 全选 · Esc 清除",
+            font=("Segoe UI", 8),
+            fg="#94a3b8",
+            bg="#ffffff",
+            justify="left",
+        ).pack(anchor="sw", pady=(20, 0))
 
         self.bind("<F5>", lambda _e: self.refresh_all())
         self.bind("<Return>", self._on_enter)
@@ -587,9 +561,11 @@ class SingleSwipeApp(tk.Tk):
     def _on_group_by_changed(self, _event: Any = None) -> None:
         label = self.group_by_combo.get()
         mapping = {
+            "按账单组": "bill_group",
             "账单组 G1-3": "bill_group",
             "按银行": "bank",
             "按持卡人": "person",
+            "平铺": "none",
             "不分组": "none",
         }
         self.card_group_by.set(mapping.get(label, "bill_group"))
@@ -664,124 +640,102 @@ class SingleSwipeApp(tk.Tk):
                 return bg, border
         return "#f8f9fa", "#adb5bd"
 
+    def _render_brand_chips(self, brands: list[str]) -> None:
+        for w in getattr(self, "_brand_chip_widgets", []):
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+        self._brand_chip_widgets = []
+        current = self.brand_filter.get()
+        if not current or current not in brands:
+            current = brands[0] if brands else ""
+            self.brand_filter.set(current)
+
+        for brand in brands:
+            selected = brand == self.brand_filter.get()
+            btn = tk.Label(
+                self.brand_chip_row,
+                text=brand,
+                font=("Segoe UI", 9, "bold" if selected else "normal"),
+                fg="#ffffff" if selected else "#334155",
+                bg="#0f172a" if selected else "#e2e8f0",
+                padx=12,
+                pady=5,
+                cursor="hand2",
+            )
+            btn.pack(side="left", padx=(0, 6))
+            btn.bind("<Button-1>", lambda _e, b=brand: self._on_brand_chip(b))
+            self._brand_chip_widgets.append(btn)
+
+    def _on_brand_chip(self, brand: str) -> None:
+        if self.brand_filter.get() == brand:
+            return
+        self.brand_filter.set(brand)
+        logger.info("切换品牌 chip=%s", brand)
+        self._render_pos_board()
+
     def _render_pos_board(self) -> None:
-        """Web 风格：品牌 lane + 彩色 POS 磁贴。"""
+        """只显示当前品牌的磁贴，一屏排开，无滚动条。"""
         for child in self.pos_board.winfo_children():
             child.destroy()
         self._pos_tile_buttons.clear()
 
-        brand_filter = self.brand_filter.get() or "全部品牌"
         groups = self._group_pos_by_brand()
-        brands = ["全部品牌"] + [b for b, _ in groups]
-        self.brand_combo["values"] = brands
-        if brand_filter not in brands:
-            self.brand_filter.set("全部品牌")
-            brand_filter = "全部品牌"
-
-        if not groups:
-            ttk.Label(self.pos_board, text="没有启用的 POS 机", foreground="#94a3b8").pack(padx=12, pady=24)
-            self.pos_canvas.configure(scrollregion=self.pos_canvas.bbox("all") or (0, 0, 0, 0))
+        brands = [b for b, _ in groups]
+        if not brands:
+            tk.Label(self.pos_board, text="没有启用的 POS", fg="#94a3b8", bg="#ffffff").pack(pady=12)
+            self._render_brand_chips([])
             return
 
-        # 横向排列各品牌分区（对齐 Web pos-brand-lanes）
-        lane_row = ttk.Frame(self.pos_board)
-        lane_row.pack(fill="x", padx=4, pady=4)
+        self._render_brand_chips(brands)
+        brand = self.brand_filter.get()
+        if brand not in brands:
+            brand = brands[0]
+            self.brand_filter.set(brand)
+            self._render_brand_chips(brands)
 
-        col = 0
-        for brand, machines in groups:
-            if brand_filter != "全部品牌" and brand != brand_filter:
-                continue
-            lane = tk.Frame(
-                lane_row,
-                bg="#ffffff",
-                highlightbackground="#e2e8f0",
-                highlightthickness=1,
-                padx=8,
-                pady=6,
-            )
-            lane.grid(row=0, column=col, sticky="n", padx=6, pady=2)
-            col += 1
+        machines = dict(groups).get(brand, [])
+        if not machines:
+            tk.Label(self.pos_board, text="该品牌下无机器", fg="#94a3b8", bg="#ffffff").pack(pady=8)
+            return
 
-            head = tk.Frame(lane, bg="#ffffff")
-            head.pack(fill="x")
-            tk.Label(
-                head,
-                text=brand,
-                font=("Segoe UI", 10, "bold"),
-                fg="#0f172a",
-                bg="#ffffff",
-            ).pack(side="left")
-            tk.Label(
-                head,
-                text=f"{len(machines)} 台",
-                font=("Segoe UI", 9),
-                fg="#64748b",
-                bg="#ffffff",
-            ).pack(side="right")
+        # 一行最多 6 个；超过自动换行，仍无滚动条（品牌已切分）
+        cols = min(6, max(1, len(machines)))
+        mosaic = tk.Frame(self.pos_board, bg="#ffffff")
+        mosaic.pack(fill="x")
+        for idx, pos in enumerate(machines):
+            r, c = divmod(idx, cols)
+            self._build_pos_tile(mosaic, pos, r, c, cols)
 
-            mosaic = tk.Frame(lane, bg="#ffffff")
-            mosaic.pack(fill="x", pady=(6, 0))
+        # 若当前选中 POS 不在此品牌，不强制切换；高亮仅当前可见
+        self._highlight_pos_tiles()
 
-            # 每行最多 3 个磁贴，类似 Web mosaic
-            for idx, pos in enumerate(machines):
-                r, c = divmod(idx, 3)
-                self._build_pos_tile(mosaic, pos, r, c)
-
-        self.pos_board.update_idletasks()
-        self.pos_canvas.configure(scrollregion=self.pos_canvas.bbox("all") or (0, 0, 0, 0))
-
-    def _build_pos_tile(self, parent: tk.Misc, pos: dict[str, Any], row: int, col: int) -> None:
+    def _build_pos_tile(
+        self, parent: tk.Misc, pos: dict[str, Any], row: int, col: int, total_cols: int = 4
+    ) -> None:
         pos_id = int(pos["id"])
         selected = self.selected_pos_id == pos_id
         bg, border = self._machine_colors(pos.get("appearance"))
-        if selected:
-            border = "#047857"
-            relief = "solid"
-            bd = 3
-        else:
-            relief = "solid"
-            bd = 1
+        border = "#047857" if selected else border
+        bd = 3 if selected else 1
 
         name = str(pos.get("name") or f"POS#{pos_id}")
-        brand = self._brand_name(pos)
         holder = self._holder_name(pos)
         settle = str(pos.get("settlement_bank") or pos.get("account") or "未填结算")
         digits = re.sub(r"\D+", "", str(pos.get("account") or pos.get("holder_phone") or ""))
         tail = digits[-4:] if len(digits) >= 4 else ""
-        account_label = f"{settle}" + (f" · {tail}" if tail else "")
+        line2 = holder if not tail else f"{holder} · {tail}"
 
-        # 磁贴：三行文字，外观色底（对齐 Web tile）
-        tile = tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=bd, padx=8, pady=6)
-        tile.grid(row=row, column=col, padx=4, pady=4, sticky="nsew")
-        parent.grid_columnconfigure(col, weight=1, minsize=148)
+        tile = tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=bd, padx=10, pady=8)
+        tile.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
+        parent.grid_columnconfigure(col, weight=1, minsize=120, uniform="pos_tile")
 
-        lbl_name = tk.Label(
-            tile,
-            text=name[:16],
-            font=("Segoe UI", 10, "bold"),
-            fg="#0f172a",
-            bg=bg,
-            anchor="w",
-            justify="left",
-        )
+        lbl_name = tk.Label(tile, text=name[:14], font=("Segoe UI", 10, "bold"), fg="#0f172a", bg=bg, anchor="w")
         lbl_name.pack(fill="x")
-        lbl_meta = tk.Label(
-            tile,
-            text=f"{brand} · {holder}"[:22],
-            font=("Segoe UI", 8),
-            fg="#475569",
-            bg=bg,
-            anchor="w",
-        )
+        lbl_meta = tk.Label(tile, text=line2[:20], font=("Segoe UI", 8), fg="#475569", bg=bg, anchor="w")
         lbl_meta.pack(fill="x")
-        lbl_acc = tk.Label(
-            tile,
-            text=account_label[:24],
-            font=("Segoe UI", 8),
-            fg="#64748b",
-            bg=bg,
-            anchor="w",
-        )
+        lbl_acc = tk.Label(tile, text=settle[:18], font=("Segoe UI", 8), fg="#64748b", bg=bg, anchor="w")
         lbl_acc.pack(fill="x")
 
         def on_click(_e: Any = None, pid: int = pos_id) -> None:
@@ -790,7 +744,7 @@ class SingleSwipeApp(tk.Tk):
         for w in (tile, lbl_name, lbl_meta, lbl_acc):
             w.bind("<Button-1>", on_click)
             w.configure(cursor="hand2")
-        self._pos_tile_buttons[pos_id] = tile  # type: ignore[assignment]
+        self._pos_tile_buttons[pos_id] = tile
 
     def _select_pos(self, pos_id: int) -> None:
         if self.selected_pos_id == pos_id:
@@ -798,6 +752,14 @@ class SingleSwipeApp(tk.Tk):
         self.selected_pos_id = pos_id
         self.selected_bill_id = None
         self.checked_bill_ids.clear()
+        # 同步品牌芯片到该机品牌
+        pos = next((p for p in self.pos_machines if int(p["id"]) == pos_id), None)
+        if pos:
+            brand = self._brand_name(pos)
+            if brand != self.brand_filter.get():
+                self.brand_filter.set(brand)
+                self._render_pos_board()
+                return  # board rebuild 后会保持 selected 并继续加载
         logger.info("选择 POS id=%s (tile)", pos_id)
         self._update_pos_meta()
         self._highlight_pos_tiles()
@@ -886,7 +848,17 @@ class SingleSwipeApp(tk.Tk):
             api_summary or "-",
         )
 
-        self._render_pos_tree()
+        # 默认品牌：优先当前选中 POS 的品牌
+        groups = self._group_pos_by_brand()
+        if groups:
+            target_id = self.selected_pos_id
+            brand = groups[0][0]
+            if target_id is not None:
+                pos = next((p for p in self.pos_machines if int(p["id"]) == int(target_id)), None)
+                if pos:
+                    brand = self._brand_name(pos)
+            self.brand_filter.set(brand)
+        self._render_pos_board()
         target_id = self.selected_pos_id
         exists = target_id is not None and any(int(p["id"]) == int(target_id) for p in self.pos_machines)
         if exists:
@@ -894,11 +866,11 @@ class SingleSwipeApp(tk.Tk):
             self.load_dashboard(restore_bill_id=self.selected_bill_id)
             return
         if self.pos_machines:
-            # 默认选第一台（按品牌排序后第一台）
             first = self._group_pos_by_brand()[0][1][0]
             self.selected_pos_id = int(first["id"])
+            self.brand_filter.set(self._brand_name(first))
             self._update_pos_meta()
-            self._render_pos_tree()
+            self._render_pos_board()
             self._persist_prefs()
             self.load_dashboard()
         else:
@@ -911,7 +883,7 @@ class SingleSwipeApp(tk.Tk):
         logger.warning("连接失败展示: %s", message)
         self.pos_machines = []
         self.cards = []
-        self._render_pos_tree()
+        self._render_pos_board()
         self.selected_bill_id = None
         self._render_results()
         self._update_detail()
@@ -978,11 +950,6 @@ class SingleSwipeApp(tk.Tk):
 
     def _set_result_title(self, text: str) -> None:
         self.result_title_var.set(text)
-        if getattr(self, 'list_frame', None) is not None:
-            try:
-                self.list_frame.configure(text=text)
-            except tk.TclError:
-                pass
 
     def _apply_search_now(self) -> None:
         self._search_job = None
@@ -1158,8 +1125,8 @@ class SingleSwipeApp(tk.Tk):
         self._tree_iids.clear()
 
         if self.selected_pos_id is None:
-            self._set_result_title("③ 检索结果 · 请先选择 POS")
-            self.summary_var.set("请选择 POS")
+            self._set_result_title("请先点选上方机器")
+            self.summary_var.set("")
             self._update_submit_state()
             return
 
@@ -1170,8 +1137,8 @@ class SingleSwipeApp(tk.Tk):
 
         # 无空闲筛选时：无关键字不刷全表，防误点
         if not idle_on and not query:
-            self._set_result_title(f"③ 检索结果 · 输入卡号/卡名开始检索（库内 {len(self.cards)} 张）")
-            self.summary_var.set("请输入卡号/卡名，或切换「该机未消费」筛选")
+            self._set_result_title("输入尾号/卡名，或选「未消费」")
+            self.summary_var.set(f"库内 {len(self.cards)} 张")
             self.selected_bill_id = None
             self._update_detail()
             self._update_submit_state()
