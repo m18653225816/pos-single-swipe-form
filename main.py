@@ -25,13 +25,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auto_refresh_sec": 0,
     "last_pos_id": None,
     "last_idle_mode": "off",
-    "window_geometry": "1000x680",
+    "window_geometry": "1180x760",
     "batch_limit": 50,
 }
 
 APP_DISPLAY_NAME = "POS 单卡消费 Form"
-DEFAULT_APP_VERSION = "2.1.0"
-DEFAULT_RELEASE_SUMMARY = "支持该机 1/2 个月未消费检索 + 结果批量记消费"
+DEFAULT_APP_VERSION = "2.4.0"
+DEFAULT_RELEASE_SUMMARY = "干净版面：品牌芯片+磁贴一屏点选，无滚动条"
 
 # 空闲筛选：从未在该 POS 消费，或距上次该机消费 >= N 天
 IDLE_MODES = (
@@ -754,15 +754,18 @@ class SingleSwipeApp(tk.Tk):
         self.checked_bill_ids.clear()
         # 同步品牌芯片到该机品牌
         pos = next((p for p in self.pos_machines if int(p["id"]) == pos_id), None)
+        brand_changed = False
         if pos:
             brand = self._brand_name(pos)
             if brand != self.brand_filter.get():
                 self.brand_filter.set(brand)
-                self._render_pos_board()
-                return  # board rebuild 后会保持 selected 并继续加载
+                brand_changed = True
         logger.info("选择 POS id=%s (tile)", pos_id)
         self._update_pos_meta()
-        self._highlight_pos_tiles()
+        if brand_changed:
+            self._render_pos_board()
+        else:
+            self._highlight_pos_tiles()
         self._persist_prefs()
         self.load_dashboard()
 
@@ -1169,7 +1172,7 @@ class SingleSwipeApp(tk.Tk):
                     "",
                     "end",
                     text=f"{group_labels[gid]}  ({len(cards_in_g)})",
-                    values=("", "", "", "", "", "", "", ""),
+                    values=("", "", "", "", "", "", ""),
                     tags=("group",),
                     open=True,
                 )
@@ -1197,26 +1200,19 @@ class SingleSwipeApp(tk.Tk):
                         self._format_idle(card),
                         card.get("person_name") or "",
                         STATUS_LABELS.get(status, status),
-                        bill_id,
                     ),
                     tags=(status,),
                 )
                 self._tree_iids[iid] = bill_id
 
         g_label = self.bill_group_filter.get()
-        g_txt = f"· 组{g_label.upper()}" if g_label != "all" else ""
+        g_txt = f" G{g_label}" if g_label != "all" else ""
         if idle_on:
-            self._set_result_title(
-                f"③ 该机≥{threshold}天未消费{g_txt} · 命中 {len(matched)} / 库内 {len(self.cards)}"
-            )
-            self.summary_var.set(
-                f"命中 {len(matched)} 张 · 已勾选 {len(self.checked_bill_ids)} · 可批量记消费"
-            )
+            self._set_result_title(f"未消费≥{threshold}天{g_txt} · {len(matched)} 张")
+            self.summary_var.set(f"已勾选 {len(self.checked_bill_ids)}")
         else:
-            self._set_result_title(f"③ 检索结果{g_txt} · 命中 {len(matched)} 张（库内 {len(self.cards)}）")
-            self.summary_var.set(
-                f"命中 {len(matched)} 张 · 已勾选 {len(self.checked_bill_ids)} · 可单笔或批量"
-            )
+            self._set_result_title(f"检索结果{g_txt} · {len(matched)} 张")
+            self.summary_var.set(f"已勾选 {len(self.checked_bill_ids)}")
         logger.debug(
             "检索 q=%r idle=%s matched=%s checked=%s cards=%s",
             query,
