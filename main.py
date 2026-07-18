@@ -361,9 +361,10 @@ class SingleSwipeApp(tk.Tk):
             try:
                 version = self.api.request("GET", "/api/version")
                 pos_list = self.api.request("GET", "/api/pos-machines")
-                self.after(0, lambda: self._on_refresh_ok(version, pos_list))
+                self.after(0, lambda v=version, p=pos_list: self._on_refresh_ok(v, p))
             except Exception as exc:
-                self.after(0, lambda: self._on_refresh_fail(str(exc)))
+                msg = str(exc)
+                self.after(0, lambda m=msg: self._on_refresh_fail(m))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -437,9 +438,10 @@ class SingleSwipeApp(tk.Tk):
         def work() -> None:
             try:
                 data = self.api.request("GET", f"/api/dashboard?pos_id={pos_id}")
-                self.after(0, lambda: self._on_dashboard(data, restore_bill_id))
+                self.after(0, lambda d=data, b=restore_bill_id: self._on_dashboard(d, b))
             except Exception as exc:
-                self.after(0, lambda: messagebox.showerror("加载失败", str(exc), parent=self))
+                msg = str(exc)
+                self.after(0, lambda m=msg: messagebox.showerror("加载失败", m, parent=self))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -750,9 +752,10 @@ class SingleSwipeApp(tk.Tk):
                     "/api/swipes",
                     {"bill_id": bill_id, "pos_id": pos_id},
                 )
-                self.after(0, lambda: self._on_submit_ok(result, card))
+                self.after(0, lambda r=result, c=card: self._on_submit_ok(r, c))
             except Exception as exc:
-                self.after(0, lambda: self._on_submit_fail(str(exc)))
+                msg = str(exc)
+                self.after(0, lambda m=msg: self._on_submit_fail(m))
 
         threading.Thread(target=work, daemon=True).start()
 
