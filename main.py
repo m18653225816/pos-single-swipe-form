@@ -233,8 +233,8 @@ class SingleSwipeApp(tk.Tk):
         self.selected_bill_id: int | None = None
         self.checked_bill_ids: set[int] = set()
         self.batch_limit = int(self.config_data.get("batch_limit") or 50)
-        self._pos_by_label: dict[str, int] = {}
-        self._tree_iids: dict[str, int] = {}
+        self._pos_tree_iids: dict[str, int] = {}  # tree iid -> pos_id
+        self._tree_iids: dict[str, int] = {}  # card leaf iid -> bill_id
         self._auto_job: str | None = None
         self._connected = False
         self.busy = False
@@ -244,10 +244,18 @@ class SingleSwipeApp(tk.Tk):
         if last_idle not in {k for k, _ in IDLE_MODES}:
             last_idle = "off"
         self.idle_mode = tk.StringVar(value=last_idle)
+        last_group = str(self.config_data.get("last_bill_group") or "all")
+        if last_group not in ("all", "1", "2", "3"):
+            last_group = "all"
+        self.bill_group_filter = tk.StringVar(value=last_group)
+        last_card_group_by = str(self.config_data.get("last_card_group_by") or "bill_group")
+        if last_card_group_by not in ("bill_group", "bank", "person", "none"):
+            last_card_group_by = "bill_group"
+        self.card_group_by = tk.StringVar(value=last_card_group_by)
         self.search_var = tk.StringVar()
         self.status_var = tk.StringVar(value="未连接")
-        self.pos_meta_var = tk.StringVar(value="")
-        self.result_title_var = tk.StringVar(value="② 检索结果")
+        self.pos_meta_var = tk.StringVar(value="请在左侧按品牌选择 POS")
+        self.result_title_var = tk.StringVar(value="③ 检索结果")
         self.detail_var = tk.StringVar(value="请选择 POS，并输入卡号/卡名检索")
         self.summary_var = tk.StringVar(value="未选中卡片")
         self.auto_refresh_var = tk.IntVar(value=int(self.config_data.get("auto_refresh_sec") or 0))
@@ -309,21 +317,52 @@ class SingleSwipeApp(tk.Tk):
         self.auto_combo = auto
         ttk.Label(top, textvariable=self.status_var).pack(side="left", padx=(12, 0))
 
-        pos_row = ttk.LabelFrame(self, text="① 选择 POS（单机）")
-        pos_row.pack(fill="x", **pad)
-        inner = ttk.Frame(pos_row)
-        inner.pack(fill="x", padx=8, pady=8)
-        ttk.Label(inner, text="POS").pack(side="left")
-        self.pos_combo = ttk.Combobox(inner, state="readonly", width=48)
-        self.pos_combo.pack(side="left", padx=(6, 12))
-        self.pos_combo.bind("<<ComboboxSelected>>", self._on_pos_selected)
-        ttk.Label(inner, textvariable=self.pos_meta_var).pack(side="left")
+        # 主体：左 POS（按品牌，对齐 Web）· 中 卡列表 · 右 操作
+        main_pane = ttk.Panedwindow(self, orient=tk.HORIZONTAL)
+        main_pane.pack(fill="both", expand=True, padx=10, pady=6)
 
-        search_row = ttk.LabelFrame(self, text="② 检索 / 该机未消费筛选")
+        pos_panel = ttk.LabelFrame(main_pane, text="① POS（按品牌 · 对齐 Web）", width=280)
+        main_pane.add(pos_panel, weight=1)
+        pos_head = ttk.Frame(pos_panel)
+        pos_head.pack(fill="x", padx=8, pady=(8, 4))
+        ttk.Label(pos_head, text="品牌").pack(side="left")
+        self.brand_filter = tk.StringVar(value="全部品牌")
+        self.brand_combo = ttk.Combobox(pos_head, textvariable=self.brand_filter, state="readonly", width=16)
+        self.brand_combo.pack(side="left", padx=(6, 0))
+        self.brand_combo.bind("<<ComboboxSelected>>", lambda _e: self._render_pos_tree())
+        ttk.Label(pos_panel, textvariable=self.pos_meta_var, wraplength=250).pack(fill="x", padx=8, pady=(0, 4))
+        pos_tree_wrap = ttk.Frame(pos_panel)
+        pos_tree_wrap.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+        self.pos_tree = ttk.Treeview(
+            pos_tree_wrap,
+            columns=("holder", "settle"),
+            show="tree headings",
+            selectmode="browse",
+            height=16,
+        )
+        self.pos_tree.heading("#0", text="品牌 / POS")
+        self.pos_tree.heading("holder", text="持有人")
+        self.pos_tree.heading("settle", text="结算")
+        self.pos_tree.column("#0", width=140, minwidth=100)
+        self.pos_tree.column("holder", width=70, minwidth=50)
+        self.pos_tree.column("settle", width=80, minwidth=50)
+        pos_scroll = ttk.Scrollbar(pos_tree_wrap, orient="vertical", command=self.pos_tree.yview)
+        self.pos_tree.configure(yscrollcommand=pos_scroll.set)
+        self.pos_tree.pack(side="left", fill="both", expand=True)
+        pos_scroll.pack(side="right", fill="y")
+        self.pos_tree.bind("<<TreeviewSelect>>", self._on_pos_tree_select)
+        self.pos_tree.tag_configure("brand", foreground="#334155")
+        self.pos_tree.tag_configure("pos", foreground="#0f172a")
+        self.pos_tree.tag_configure("pos_selected", foreground="#047857")
+
+        right_wrap = ttk.Frame(main_pane)
+        main_pane.add(right_wrap, weight=3)
+
+        search_row = ttk.LabelFrame(right_wrap, text="② 检索 / 该机未消费 / 分组")
         search_row.pack(fill="x", **pad)
         idle_inner = ttk.Frame(search_row)
         idle_inner.pack(fill="x", padx=8, pady=(8, 0))
-        ttk.Label(idle_inner, text="筛选").pack(side="left")
+        ttk.Label(idle_inner, text="空闲").pack(side="left")
         for key, label in IDLE_MODES:
             ttk.Radiobutton(
                 idle_inner,
@@ -331,31 +370,48 @@ class SingleSwipeApp(tk.Tk):
                 value=key,
                 variable=self.idle_mode,
                 command=self._on_idle_mode_changed,
-            ).pack(side="left", padx=(8, 0))
+            ).pack(side="left", padx=(6, 0))
+        group_inner = ttk.Frame(search_row)
+        group_inner.pack(fill="x", padx=8, pady=(4, 0))
+        ttk.Label(group_inner, text="账单组").pack(side="left")
+        for key, label in (("all", "全部"), ("1", "G1"), ("2", "G2"), ("3", "G3")):
+            ttk.Radiobutton(
+                group_inner,
+                text=label,
+                value=key,
+                variable=self.bill_group_filter,
+                command=self._on_group_filter_changed,
+            ).pack(side="left", padx=(6, 0))
+        ttk.Label(group_inner, text="  展示分组").pack(side="left", padx=(12, 0))
+        self.group_by_combo = ttk.Combobox(
+            group_inner,
+            state="readonly",
+            width=12,
+            values=["账单组 G1-3", "按银行", "按持卡人", "不分组"],
+        )
+        self.group_by_combo.pack(side="left", padx=(6, 0))
+        _gmap = {"bill_group": "账单组 G1-3", "bank": "按银行", "person": "按持卡人", "none": "不分组"}
+        self.group_by_combo.set(_gmap.get(self.card_group_by.get(), "账单组 G1-3"))
+        self.group_by_combo.bind("<<ComboboxSelected>>", self._on_group_by_changed)
         s_inner = ttk.Frame(search_row)
         s_inner.pack(fill="x", padx=8, pady=8)
         ttk.Label(s_inner, text="关键字").pack(side="left")
-        self.search_entry = ttk.Entry(s_inner, textvariable=self.search_var, width=28, style="Search.TEntry")
+        self.search_entry = ttk.Entry(s_inner, textvariable=self.search_var, width=22, style="Search.TEntry")
         self.search_entry.pack(side="left", padx=(8, 8), ipady=4)
-        ttk.Button(s_inner, text="搜索 Enter", command=self._apply_search_now).pack(side="left")
-        ttk.Button(s_inner, text="清空 Esc", command=self._clear_search).pack(side="left", padx=(6, 0))
-        ttk.Button(s_inner, text="全选当前", command=self._select_all_visible).pack(side="left", padx=(10, 0))
+        ttk.Button(s_inner, text="搜索", command=self._apply_search_now).pack(side="left")
+        ttk.Button(s_inner, text="清空", command=self._clear_search).pack(side="left", padx=(6, 0))
+        ttk.Button(s_inner, text="全选当前组", command=self._select_all_visible).pack(side="left", padx=(10, 0))
         ttk.Button(s_inner, text="清空勾选", command=self._clear_checks).pack(side="left", padx=(6, 0))
-        ttk.Label(
-            s_inner,
-            text="卡号尾号/全号 · 卡名 · 银行 · 持卡人",
-            foreground="#64748b",
-        ).pack(side="left", padx=(12, 0))
         self.search_var.trace_add("write", lambda *_: self._schedule_search())
 
-        body = ttk.Frame(self)
+        body = ttk.Frame(right_wrap)
         body.pack(fill="both", expand=True, **pad)
 
         list_frame = ttk.LabelFrame(body, text=self.result_title_var.get())
         self.list_frame = list_frame
         list_frame.pack(side="left", fill="both", expand=True)
         columns = ("check", "bank", "card", "last4", "idle", "person", "status", "bill")
-        self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", selectmode="browse")
+        self.tree = ttk.Treeview(list_frame, columns=columns, show="tree headings", selectmode="browse")
         headings = {
             "check": "选",
             "bank": "银行",
@@ -368,14 +424,16 @@ class SingleSwipeApp(tk.Tk):
         }
         widths = {
             "check": 36,
-            "bank": 100,
-            "card": 120,
-            "last4": 64,
-            "idle": 88,
-            "person": 72,
-            "status": 52,
-            "bill": 60,
+            "bank": 90,
+            "card": 110,
+            "last4": 56,
+            "idle": 80,
+            "person": 64,
+            "status": 48,
+            "bill": 54,
         }
+        self.tree.heading("#0", text="分组")
+        self.tree.column("#0", width=88, minwidth=60)
         for col in columns:
             self.tree.heading(col, text=headings[col])
             self.tree.column(
@@ -395,10 +453,11 @@ class SingleSwipeApp(tk.Tk):
         self.tree.tag_configure("repaid", foreground="#b45309")
         self.tree.tag_configure("swiped", foreground="#6b7280")
         self.tree.tag_configure("ready", foreground="#047857")
+        self.tree.tag_configure("group", foreground="#475569")
 
-        detail_frame = ttk.LabelFrame(body, text="③ 操作")
+        detail_frame = ttk.LabelFrame(body, text="④ 操作")
         detail_frame.pack(side="right", fill="y", padx=(10, 0))
-        detail_frame.configure(width=300)
+        detail_frame.configure(width=280)
         detail_inner = ttk.Frame(detail_frame)
         detail_inner.pack(fill="both", expand=True, padx=12, pady=12)
         ttk.Label(detail_inner, textvariable=self.detail_var, style="Detail.TLabel", wraplength=260, justify="left").pack(
@@ -445,6 +504,8 @@ class SingleSwipeApp(tk.Tk):
         self.config_data["api_base_url"] = self.api_entry.get().strip() or DEFAULT_CONFIG["api_base_url"]
         self.config_data["last_pos_id"] = self.selected_pos_id
         self.config_data["last_idle_mode"] = self.idle_mode.get()
+        self.config_data["last_bill_group"] = self.bill_group_filter.get()
+        self.config_data["last_card_group_by"] = self.card_group_by.get()
         self.config_data["auto_refresh_sec"] = int(self.auto_refresh_var.get() or 0)
         try:
             self.config_data["window_geometry"] = self.geometry()
@@ -525,6 +586,128 @@ class SingleSwipeApp(tk.Tk):
         self._render_results(auto_select_first=False)
         self._update_detail()
 
+    def _on_group_filter_changed(self) -> None:
+        logger.info("账单组筛选 g=%s", self.bill_group_filter.get())
+        self.checked_bill_ids.clear()
+        self._persist_prefs()
+        self._render_results(auto_select_first=False)
+
+    def _on_group_by_changed(self, _event: Any = None) -> None:
+        label = self.group_by_combo.get()
+        mapping = {
+            "账单组 G1-3": "bill_group",
+            "按银行": "bank",
+            "按持卡人": "person",
+            "不分组": "none",
+        }
+        self.card_group_by.set(mapping.get(label, "bill_group"))
+        logger.info("展示分组 by=%s", self.card_group_by.get())
+        self._persist_prefs()
+        self._render_results(auto_select_first=False)
+
+    @staticmethod
+    def _brand_name(pos: dict[str, Any]) -> str:
+        return str(pos.get("brand") or "").strip() or "未填写品牌"
+
+    @staticmethod
+    def _holder_name(pos: dict[str, Any]) -> str:
+        return str(pos.get("holder_name") or "").strip() or "未指定持有人"
+
+    def _group_pos_by_brand(self) -> list[tuple[str, list[dict[str, Any]]]]:
+        by_brand: dict[str, list[dict[str, Any]]] = {}
+        for pos in self.pos_machines:
+            brand = self._brand_name(pos)
+            by_brand.setdefault(brand, []).append(pos)
+        for brand, items in by_brand.items():
+            items.sort(
+                key=lambda p: (
+                    int(p.get("holder_person_id") or 0),
+                    self._holder_name(p),
+                    str(p.get("name") or ""),
+                )
+            )
+        return sorted(by_brand.items(), key=lambda kv: kv[0])
+
+    def _render_pos_tree(self) -> None:
+        for iid in self.pos_tree.get_children():
+            self.pos_tree.delete(iid)
+        self._pos_tree_iids.clear()
+        brand_filter = self.brand_filter.get() or "全部品牌"
+        groups = self._group_pos_by_brand()
+        brands = ["全部品牌"] + [b for b, _ in groups]
+        self.brand_combo["values"] = brands
+        if brand_filter not in brands:
+            self.brand_filter.set("全部品牌")
+            brand_filter = "全部品牌"
+
+        for brand, machines in groups:
+            if brand_filter != "全部品牌" and brand != brand_filter:
+                continue
+            parent = self.pos_tree.insert(
+                "",
+                "end",
+                text=f"{brand}  ({len(machines)} 台)",
+                values=("", ""),
+                tags=("brand",),
+                open=True,
+            )
+            for pos in machines:
+                pos_id = int(pos["id"])
+                settle = str(pos.get("settlement_bank") or pos.get("account") or "-")
+                if len(settle) > 12:
+                    settle = settle[:11] + "…"
+                leaf = self.pos_tree.insert(
+                    parent,
+                    "end",
+                    text=str(pos.get("name") or f"POS#{pos_id}"),
+                    values=(self._holder_name(pos), settle),
+                    tags=("pos", "pos_selected") if self.selected_pos_id == pos_id else ("pos",),
+                )
+                self._pos_tree_iids[leaf] = pos_id
+                if self.selected_pos_id == pos_id:
+                    self.pos_tree.selection_set(leaf)
+                    self.pos_tree.focus(leaf)
+                    self.pos_tree.see(leaf)
+
+    def _on_pos_tree_select(self, _event: Any = None) -> None:
+        sel = self.pos_tree.selection()
+        if not sel:
+            return
+        iid = sel[0]
+        pos_id = self._pos_tree_iids.get(iid)
+        if pos_id is None:
+            # 点到品牌节点：不切换 POS
+            return
+        if self.selected_pos_id == pos_id and self.cards:
+            self._update_pos_meta()
+            return
+        self.selected_pos_id = pos_id
+        self.selected_bill_id = None
+        self.checked_bill_ids.clear()
+        logger.info("选择 POS id=%s (tree)", pos_id)
+        self._update_pos_meta()
+        self._render_pos_tree()  # refresh selected tag
+        self._persist_prefs()
+        self.load_dashboard()
+
+    def _update_pos_meta(self) -> None:
+        pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
+        if not pos:
+            self.pos_meta_var.set("请在左侧按品牌选择 POS")
+            return
+        brand = self._brand_name(pos)
+        holder = self._holder_name(pos)
+        bank = pos.get("settlement_bank") or pos.get("account") or "-"
+        self.pos_meta_var.set(
+            f"当前：{pos.get('name')} · {brand} · {holder} · 结算 {bank}"
+        )
+
+    def _selected_pos_label(self) -> str:
+        pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
+        if pos:
+            return str(pos.get("name") or f"#{self.selected_pos_id}")
+        return str(self.selected_pos_id or "")
+
     def _apply_api_url(self) -> None:
         url = self.api_entry.get().strip() or DEFAULT_CONFIG["api_base_url"]
         self.api = ApiClient(url, float(self.config_data.get("request_timeout_sec") or 30))
@@ -569,25 +752,21 @@ class SingleSwipeApp(tk.Tk):
             api_summary or "-",
         )
 
-        labels: list[str] = []
-        self._pos_by_label = {}
-        for pos in self.pos_machines:
-            label = f"{pos.get('name') or 'POS'}  (#{pos.get('id')})"
-            labels.append(label)
-            self._pos_by_label[label] = int(pos["id"])
-        self.pos_combo["values"] = labels
-
+        self._render_pos_tree()
         target_id = self.selected_pos_id
-        match = None
-        if target_id is not None:
-            match = next((lb for lb, pid in self._pos_by_label.items() if pid == target_id), None)
-        if match:
-            self.pos_combo.set(match)
+        exists = target_id is not None and any(int(p["id"]) == int(target_id) for p in self.pos_machines)
+        if exists:
+            self._update_pos_meta()
             self.load_dashboard(restore_bill_id=self.selected_bill_id)
             return
-        if labels:
-            self.pos_combo.current(0)
-            self._on_pos_selected()
+        if self.pos_machines:
+            # 默认选第一台（按品牌排序后第一台）
+            first = self._group_pos_by_brand()[0][1][0]
+            self.selected_pos_id = int(first["id"])
+            self._update_pos_meta()
+            self._render_pos_tree()
+            self._persist_prefs()
+            self.load_dashboard()
         else:
             self.pos_meta_var.set("无可用 POS")
             self.summary_var.set("无可用 POS")
@@ -598,29 +777,10 @@ class SingleSwipeApp(tk.Tk):
         logger.warning("连接失败展示: %s", message)
         self.pos_machines = []
         self.cards = []
-        self.pos_combo["values"] = []
-        self.pos_combo.set("")
+        self._render_pos_tree()
         self.selected_bill_id = None
         self._render_results()
         self._update_detail()
-
-    def _on_pos_selected(self, _event: Any = None) -> None:
-        label = self.pos_combo.get()
-        pos_id = self._pos_by_label.get(label)
-        if pos_id is None:
-            return
-        self.selected_pos_id = pos_id
-        self.selected_bill_id = None
-        self.checked_bill_ids.clear()
-        logger.info("选择 POS id=%s label=%s", pos_id, label)
-        pos = next((p for p in self.pos_machines if int(p["id"]) == pos_id), None)
-        if pos:
-            brand = pos.get("brand") or "-"
-            holder = pos.get("holder_name") or "-"
-            bank = pos.get("settlement_bank") or pos.get("account") or "-"
-            self.pos_meta_var.set(f"品牌:{brand}  持有人:{holder}  结算:{bank}")
-        self._persist_prefs()
-        self.load_dashboard()
 
     def load_dashboard(self, *, restore_bill_id: int | None = None) -> None:
         if self.selected_pos_id is None or self.busy:
@@ -655,12 +815,12 @@ class SingleSwipeApp(tk.Tk):
         )
         pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
         if pos:
-            brand = pos.get("brand") or "-"
-            holder = pos.get("holder_name") or "-"
-            bank = pos.get("settlement_bank") or pos.get("account") or "-"
-            self.pos_meta_var.set(f"品牌:{brand}  持有人:{holder}  结算:{bank}  可刷约:{ready}")
+            self.pos_meta_var.set(
+                f"当前：{pos.get('name')} · {self._brand_name(pos)} · {self._holder_name(pos)} · "
+                f"可刷约 {ready}"
+            )
         else:
-            self.pos_meta_var.set(f"可刷约:{ready}")
+            self.pos_meta_var.set(f"可刷约 {ready}")
 
         if restore_bill_id is not None and any(int(c["bill_id"]) == int(restore_bill_id) for c in self.cards):
             self.selected_bill_id = int(restore_bill_id)
@@ -810,11 +970,22 @@ class SingleSwipeApp(tk.Tk):
 
         return score if score > 0 else None
 
+    def _card_group_ok(self, card: dict[str, Any]) -> bool:
+        g_filter = self.bill_group_filter.get()
+        if g_filter == "all":
+            return True
+        try:
+            return int(card.get("bill_group") or 1) == int(g_filter)
+        except (TypeError, ValueError):
+            return g_filter == "1"
+
     def _matched_cards(self) -> list[dict[str, Any]]:
         q = self.search_var.get()
         scored: list[tuple[int, dict[str, Any]]] = []
         for card in self.cards:
             if not self._card_idle_ok(card):
+                continue
+            if not self._card_group_ok(card):
                 continue
             score = self._card_search_score(card, q)
             if score is None:
@@ -823,6 +994,7 @@ class SingleSwipeApp(tk.Tk):
         scored.sort(
             key=lambda item: (
                 -item[0],
+                int(item[1].get("bill_group") or 1),
                 # 空闲筛选时：越久未刷越靠前
                 -(item[1].get("pos_idle_days") if item[1].get("pos_idle_days") is not None else 10**9),
                 str(item[1].get("bank_name") or ""),
@@ -832,13 +1004,27 @@ class SingleSwipeApp(tk.Tk):
         )
         return [c for _, c in scored]
 
+    def _group_key_for_card(self, card: dict[str, Any]) -> tuple[str, str]:
+        """返回 (group_id, group_label)。"""
+        mode = self.card_group_by.get()
+        if mode == "bank":
+            name = str(card.get("bank_name") or "未填银行")
+            return (f"bank:{name}", name)
+        if mode == "person":
+            name = str(card.get("person_name") or "未填持卡人")
+            return (f"person:{name}", name)
+        if mode == "none":
+            return ("all", "全部")
+        g = int(card.get("bill_group") or 1)
+        return (f"g:{g}", f"G{g}")
+
     def _render_results(self, *, auto_select_first: bool = False) -> None:
         for iid in self.tree.get_children():
             self.tree.delete(iid)
         self._tree_iids.clear()
 
         if self.selected_pos_id is None:
-            self._set_result_title("② 检索结果 · 请先选择 POS")
+            self._set_result_title("③ 检索结果 · 请先选择 POS")
             self.summary_var.set("请选择 POS")
             self._update_submit_state()
             return
@@ -850,7 +1036,7 @@ class SingleSwipeApp(tk.Tk):
 
         # 无空闲筛选时：无关键字不刷全表，防误点
         if not idle_on and not query:
-            self._set_result_title(f"② 检索结果 · 输入卡号/卡名开始检索（库内 {len(self.cards)} 张）")
+            self._set_result_title(f"③ 检索结果 · 输入卡号/卡名开始检索（库内 {len(self.cards)} 张）")
             self.summary_var.set("请输入卡号/卡名，或切换「该机未消费」筛选")
             self.selected_bill_id = None
             self._update_detail()
@@ -861,43 +1047,72 @@ class SingleSwipeApp(tk.Tk):
         visible_ids = {int(c["bill_id"]) for c in matched}
         self.checked_bill_ids = {i for i in self.checked_bill_ids if i in visible_ids}
 
+        # 分组展示（对齐 Web bill_group / 银行 / 持卡人）
+        groups: dict[str, list[dict[str, Any]]] = {}
+        group_labels: dict[str, str] = {}
         for card in matched:
-            bill_id = int(card["bill_id"])
-            status = card.get("status") or "ready"
-            last4 = card.get("card_no_last4") or ""
-            if not last4:
-                last4s = card.get("card_no_last4s") or []
-                if len(last4s) == 1:
-                    last4 = last4s[0]
-                elif len(last4s) > 1:
-                    last4 = f"{last4s[0]}…"
-            checked = "☑" if bill_id in self.checked_bill_ids else "☐"
-            iid = self.tree.insert(
-                "",
-                "end",
-                values=(
-                    checked,
-                    card.get("bank_name") or "",
-                    card.get("card_name") or f"#{bill_id}",
-                    last4 or "-",
-                    self._format_idle(card),
-                    card.get("person_name") or "",
-                    STATUS_LABELS.get(status, status),
-                    bill_id,
-                ),
-                tags=(status,),
-            )
-            self._tree_iids[iid] = bill_id
+            gid, glabel = self._group_key_for_card(card)
+            groups.setdefault(gid, []).append(card)
+            group_labels[gid] = glabel
 
+        def _group_sort_key(gid: str) -> tuple:
+            if gid.startswith("g:"):
+                return (0, int(gid.split(":")[1]))
+            return (1, group_labels.get(gid, gid))
+
+        for gid in sorted(groups.keys(), key=_group_sort_key):
+            cards_in_g = groups[gid]
+            parent = ""
+            if self.card_group_by.get() != "none":
+                parent = self.tree.insert(
+                    "",
+                    "end",
+                    text=f"{group_labels[gid]}  ({len(cards_in_g)})",
+                    values=("", "", "", "", "", "", "", ""),
+                    tags=("group",),
+                    open=True,
+                )
+            for card in cards_in_g:
+                bill_id = int(card["bill_id"])
+                status = card.get("status") or "ready"
+                last4 = card.get("card_no_last4") or ""
+                if not last4:
+                    last4s = card.get("card_no_last4s") or []
+                    if len(last4s) == 1:
+                        last4 = last4s[0]
+                    elif len(last4s) > 1:
+                        last4 = f"{last4s[0]}…"
+                checked = "☑" if bill_id in self.checked_bill_ids else "☐"
+                gtag = f"G{int(card.get('bill_group') or 1)}"
+                iid = self.tree.insert(
+                    parent,
+                    "end",
+                    text=gtag if self.card_group_by.get() == "none" else "",
+                    values=(
+                        checked,
+                        card.get("bank_name") or "",
+                        card.get("card_name") or f"#{bill_id}",
+                        last4 or "-",
+                        self._format_idle(card),
+                        card.get("person_name") or "",
+                        STATUS_LABELS.get(status, status),
+                        bill_id,
+                    ),
+                    tags=(status,),
+                )
+                self._tree_iids[iid] = bill_id
+
+        g_label = self.bill_group_filter.get()
+        g_txt = f"· 组{g_label.upper()}" if g_label != "all" else ""
         if idle_on:
             self._set_result_title(
-                f"② 该机≥{threshold}天未消费 · 命中 {len(matched)} / 库内 {len(self.cards)}"
+                f"③ 该机≥{threshold}天未消费{g_txt} · 命中 {len(matched)} / 库内 {len(self.cards)}"
             )
             self.summary_var.set(
                 f"命中 {len(matched)} 张 · 已勾选 {len(self.checked_bill_ids)} · 可批量记消费"
             )
         else:
-            self._set_result_title(f"② 检索结果 · 命中 {len(matched)} 张（库内 {len(self.cards)}）")
+            self._set_result_title(f"③ 检索结果{g_txt} · 命中 {len(matched)} 张（库内 {len(self.cards)}）")
             self.summary_var.set(
                 f"命中 {len(matched)} 张 · 已勾选 {len(self.checked_bill_ids)} · 可单笔或批量"
             )
@@ -936,12 +1151,30 @@ class SingleSwipeApp(tk.Tk):
         iid = sel[0]
         bill_id = self._tree_iids.get(iid)
         if bill_id is None:
+            # 点到分组节点：可选中该组全部叶子用于批量
             return
         self.selected_bill_id = bill_id
         self._update_detail()
         self._update_submit_state()
 
     def _toggle_check(self, iid: str) -> None:
+        # 分组节点：切换组内全部
+        if iid not in self._tree_iids:
+            children = self.tree.get_children(iid)
+            leaf_ids = [self._tree_iids[c] for c in children if c in self._tree_iids]
+            if not leaf_ids:
+                return
+            all_on = all(b in self.checked_bill_ids for b in leaf_ids)
+            if all_on:
+                for b in leaf_ids:
+                    self.checked_bill_ids.discard(b)
+            else:
+                for b in leaf_ids:
+                    if len(self.checked_bill_ids) >= self.batch_limit:
+                        break
+                    self.checked_bill_ids.add(b)
+            self._render_results()
+            return
         bill_id = self._tree_iids.get(iid)
         if bill_id is None:
             return
@@ -969,10 +1202,13 @@ class SingleSwipeApp(tk.Tk):
         col = self.tree.identify_column(event.x)
         if not row:
             return None
-        # 点「选」列切换勾选
-        if col == "#1":
+        # tree 列 #0=分组, #1=选 ...
+        if col in ("#1",):
             self._toggle_check(row)
             return "break"
+        # 点分组标题的「选」也可：点 group 行任意处 shift 不处理
+        if row not in self._tree_iids and col == "#0":
+            return None
         return None
 
     def _on_tree_double(self, _event: tk.Event) -> str | None:
@@ -1040,7 +1276,7 @@ class SingleSwipeApp(tk.Tk):
             lines.append(f"已勾选批量：{len(self.checked_bill_ids)} 张")
         if self.selected_pos_id is not None:
             lines.append("")
-            lines.append(f"目标 POS：{self.pos_combo.get() or self.selected_pos_id}")
+            lines.append(f"目标 POS：{self._selected_pos_label()}")
         self.detail_var.set("\n".join(lines))
 
     def _update_submit_state(self) -> None:
@@ -1162,7 +1398,7 @@ class SingleSwipeApp(tk.Tk):
 
     def _confirm_dialog(self, card: dict[str, Any]) -> bool:
         status = card.get("status") or "ready"
-        pos_label = self.pos_combo.get() or str(self.selected_pos_id)
+        pos_label = self._selected_pos_label()
         lines = [
             f"将使用 POS「{pos_label}」记 1 笔消费：",
             "",
@@ -1279,7 +1515,7 @@ class SingleSwipeApp(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def _confirm_batch_dialog(self, selected: list[dict[str, Any]]) -> bool:
-        pos_label = self.pos_combo.get() or str(self.selected_pos_id)
+        pos_label = self._selected_pos_label()
         special = [c for c in selected if c.get("status") in ("repaid", "swiped")]
         lines = [
             f"将使用 POS「{pos_label}」批量记 {len(selected)} 笔消费。",
