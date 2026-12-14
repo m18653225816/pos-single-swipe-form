@@ -9,241 +9,72 @@ import os
 import re
 import sys
 import threading
+import time
 import traceback
 import tkinter as tk
-import urllib.error
-import urllib.request
-from datetime import datetime
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any
 
-DEFAULT_CONFIG: dict[str, Any] = {
-    "api_base_url": "http://127.0.0.1:8767",
-    "window_title": "单卡消费 Form · POS",
-    "request_timeout_sec": 30,
-    "auto_refresh_sec": 0,
-    "last_pos_id": None,
-    "last_idle_mode": "off",
-    "window_geometry": "1180x760",
-    "batch_limit": 50,
-}
-
-APP_DISPLAY_NAME = "POS 单卡消费 Form"
-DEFAULT_APP_VERSION = "2.4.0"
-DEFAULT_RELEASE_SUMMARY = "macOS 风格：三步主路径、分段筛选、大搜索与卡片预览"
-
-# macOS 风格色板（接近 Apple HIG 浅色）
-MAC = {
-    "bg": "#F5F5F7",
-    "card": "#FFFFFF",
-    "border": "#D2D2D7",
-    "border_soft": "#E8E8ED",
-    "text": "#1D1D1F",
-    "text_secondary": "#6E6E73",
-    "text_tertiary": "#86868B",
-    "accent": "#007AFF",
-    "accent_soft": "#E8F2FF",
-    "accent_pressed": "#0066D6",
-    "success": "#34C759",
-    "success_soft": "#E8F8EC",
-    "warning": "#FF9500",
-    "warning_soft": "#FFF4E5",
-    "danger": "#FF3B30",
-    "fill": "#E5E5EA",
-    "fill_hover": "#DCDCE0",
-    "selected_row": "#D6E9FF",
-    "tree_head": "#F5F5F7",
-}
-
-# 字体：优先雅黑 UI（Win 中文清晰），回退 Segoe UI
-UI_FAMILY = "Microsoft YaHei UI"
-UI_FAMILY_FALLBACK = "Segoe UI"
-
-
-def ui_font(size: int = 10, weight: str = "normal") -> tuple:
-    if weight == "bold":
-        return (UI_FAMILY, size, "bold")
-    return (UI_FAMILY, size)
-
-
-# 空闲筛选：从未在该 POS 消费，或距上次该机消费 >= N 天
-IDLE_MODES = (
-    ("off", "不限（卡号检索）"),
-    ("30", "该机 ≥1 个月未消费"),
-    ("60", "该机 ≥2 个月未消费"),
+from api import ApiClient, ApiTimeoutError, new_request_id
+from db_helper import (
+    execute_auto_reset_expired_bank_funds,
+    execute_auto_reset_expired_person_bank_funds,
+    execute_delete_bills,
+    execute_reset_bank_fund_by_repayment,
+    execute_reset_person_bank_fund_by_repayment,
+    execute_update_bank_fund_status,
+    execute_update_person_bank_fund_status,
+    fetch_all_bank_fund_status,
+    fetch_all_person_bank_fund_status,
+    fetch_repaid_bills_repayment_types,
+    record_repayment_type,
 )
-
-# 与 pos-form-system docs/14-status-labels.md 对齐（align 分支）
-STATUS_LABELS = {
-    "ready": "可刷",
-    "repaid": "已还",
-    "swiped": "已刷",
-}
-
-# 当前会话日志路径（每次启动新建一个文件）
-SESSION_LOG_PATH: Path | None = None
-logger = logging.getLogger("pos_single_swipe")
-
-
-def app_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
-
-
-def logs_dir() -> Path:
-    path = app_dir() / "logs"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def setup_logging() -> Path:
-    """每次启动写一份独立日志，并同步写 latest.log 方便查看。"""
-    global SESSION_LOG_PATH
-    logs = logs_dir()
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    session_path = logs / f"session-{stamp}.log"
-    latest_path = logs / "latest.log"
-
-    root = logging.getLogger()
-    root.handlers.clear()
-    root.setLevel(logging.DEBUG)
-
-    fmt = logging.Formatter(
-        "%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-
-    session_handler = logging.FileHandler(session_path, encoding="utf-8")
-    session_handler.setLevel(logging.DEBUG)
-    session_handler.setFormatter(fmt)
-    root.addHandler(session_handler)
-
-    latest_handler = logging.FileHandler(latest_path, mode="w", encoding="utf-8")
-    latest_handler.setLevel(logging.DEBUG)
-    latest_handler.setFormatter(fmt)
-    root.addHandler(latest_handler)
-
-    console = logging.StreamHandler(sys.stderr)
-    console.setLevel(logging.INFO)
-    console.setFormatter(fmt)
-    root.addHandler(console)
-
-    SESSION_LOG_PATH = session_path
-    logger.info("==== 会话开始 ====")
-    logger.info("日志文件: %s", session_path)
-    logger.info("快捷查看: %s", latest_path)
-    logger.info("工作目录: %s", app_dir())
-    logger.info("Python: %s", sys.version.replace("\n", " "))
-    logger.info("frozen=%s", getattr(sys, "frozen", False))
-    return session_path
+from rebind_dialog import EditCardNameDialog, RebindCardDialog
+from repayment_dialog import RepaymentConfirmDialog
+from swipe_query_dialog import SwipeQueryDialog
+from config import (
+    APP_DISPLAY_NAME,
+    DEFAULT_CONFIG,
+    config_path,
+    load_config,
+    save_config,
+)
+from logger import (
+    SESSION_LOG_PATH,
+    logger,
+    open_path_in_explorer,
+    read_app_version,
+    read_release_summary,
+    setup_logging,
+)
+from search import (
+    aggregate_today_swipes,
+    card_group_ok,
+    card_idle_ok,
+    card_search_score,
+    digits_only,
+    filter_and_sort_cards,
+    format_idle,
+    format_today_swipes_text,
+    get_today_swipes,
+    normalize_query,
+    safe_pos_id_match,
+)
+from ui_theme import IDLE_MODES, MAC, STATUS_LABELS, UI_FAMILY, UI_FAMILY_FALLBACK, ui_font
 
 
-def open_path_in_explorer(path: Path) -> None:
-    """Windows 下打开文件/目录。"""
+
+
+def safe_id_match(pos: dict[str, Any], target_id: Any) -> bool:
+    pid = pos.get("id")
+    if pid is None or target_id is None:
+        return False
     try:
-        if path.is_file():
-            os.startfile(str(path))  # type: ignore[attr-defined]
-        else:
-            os.startfile(str(path if path.is_dir() else path.parent))  # type: ignore[attr-defined]
-    except OSError as exc:
-        logger.exception("打开路径失败: %s", path)
-        raise RuntimeError(f"无法打开：{path}\n{exc}") from exc
-
-
-def _read_first_line(path: Path, fallback: str = "") -> str:
-    try:
-        if path.is_file():
-            text = path.read_text(encoding="utf-8").strip()
-            if text:
-                return text.splitlines()[0].strip()
-    except OSError:
-        pass
-    return fallback
-
-
-def read_app_version() -> str:
-    return _read_first_line(app_dir() / "VERSION", DEFAULT_APP_VERSION) or DEFAULT_APP_VERSION
-
-
-def read_release_summary() -> str:
-    return _read_first_line(app_dir() / "RELEASE_SUMMARY", DEFAULT_RELEASE_SUMMARY) or DEFAULT_RELEASE_SUMMARY
-
-
-def config_path() -> Path:
-    return app_dir() / "config.json"
-
-
-def load_config() -> dict[str, Any]:
-    data = dict(DEFAULT_CONFIG)
-    path = config_path()
-    if path.is_file():
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                data.update(raw)
-        except (OSError, json.JSONDecodeError):
-            pass
-    return data
-
-
-def save_config(data: dict[str, Any]) -> None:
-    path = config_path()
-    try:
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    except OSError:
-        pass
-
-
-def digits_only(value: Any) -> str:
-    return re.sub(r"\D+", "", str(value or ""))
-
-
-def normalize_query(value: str) -> str:
-    return (value or "").strip().lower()
-
-
-class ApiClient:
-    def __init__(self, base_url: str, timeout: float) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
-
-    def request(self, method: str, path: str, body: dict | None = None) -> Any:
-        url = f"{self.base_url}{path}"
-        data = None
-        headers = {"Accept": "application/json"}
-        if body is not None:
-            data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        body_preview = ""
-        if body is not None:
-            try:
-                body_preview = json.dumps(body, ensure_ascii=False)
-            except (TypeError, ValueError):
-                body_preview = str(body)
-        logger.info("API → %s %s body=%s", method, url, body_preview or "-")
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8")
-                logger.debug("API ← %s %s status=%s bytes=%s", method, path, resp.status, len(raw))
-                return json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                payload = json.loads(exc.read().decode("utf-8"))
-                detail = payload.get("detail") or payload.get("message") or str(payload)
-            except Exception:
-                detail = str(exc.reason)
-            logger.error("API HTTP 错误 %s %s → %s: %s", method, path, exc.code, detail)
-            raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
-        except urllib.error.URLError as exc:
-            logger.error("API 连接失败 %s %s → %s", method, url, exc.reason)
-            raise RuntimeError(f"无法连接 API：{exc.reason}") from exc
-        except Exception:
-            logger.exception("API 请求异常 %s %s", method, url)
-            raise
+        return int(pid) == int(target_id)
+    except (TypeError, ValueError):
+        return str(pid).strip() == str(target_id).strip()
 
 
 class SingleSwipeApp(tk.Tk):
@@ -255,6 +86,7 @@ class SingleSwipeApp(tk.Tk):
         self.api = ApiClient(
             str(self.config_data.get("api_base_url") or DEFAULT_CONFIG["api_base_url"]),
             float(self.config_data.get("request_timeout_sec") or 30),
+            str(self.config_data.get("api_token") or ""),
         )
         base_title = str(self.config_data.get("window_title") or DEFAULT_CONFIG["window_title"])
         self.title(f"{base_title}  v{self.app_version}")
@@ -263,17 +95,25 @@ class SingleSwipeApp(tk.Tk):
 
         self.pos_machines: list[dict[str, Any]] = []
         self.cards: list[dict[str, Any]] = []
+        self.bank_funds: dict[str, dict[str, Any]] = {}
+        self.person_bank_funds: dict[str, dict[str, Any]] = {}
+        self._fund_status_available = True
+        self.bill_repayment_types: dict[int, str] = {}
         last_pos = self.config_data.get("last_pos_id")
         self.selected_pos_id: int | None = int(last_pos) if last_pos is not None else None
         self.selected_bill_id: int | None = None
-        self.checked_bill_ids: set[int] = set()
-        self.batch_limit = int(self.config_data.get("batch_limit") or 50)
         self._pos_tile_buttons: dict[int, Any] = {}
         self._tree_iids: dict[str, int] = {}  # card leaf iid -> bill_id
         self._auto_job: str | None = None
         self._connected = False
         self.busy = False
         self._search_job: str | None = None
+        self._show_all: bool = False  # 「全部卡片」快捷标签激活时为 True
+        self._compact_mode: bool = False
+        self._last_submit: tuple[int, int] | None = None
+        self._last_submit_at: float = 0.0
+        # 结果未知时保留 request_id，同一卡+POS 重试复用，便于服务端幂等去重。
+        self._pending_request_ids: dict[tuple[int, int], str] = {}
 
         last_idle = str(self.config_data.get("last_idle_mode") or "off")
         if last_idle not in {k for k, _ in IDLE_MODES}:
@@ -289,11 +129,14 @@ class SingleSwipeApp(tk.Tk):
         self.card_group_by = tk.StringVar(value=last_card_group_by)
         self.search_var = tk.StringVar()
         self.status_var = tk.StringVar(value="未连接")
+        self.today_stats_var = tk.StringVar(value="当天刷卡: 0台机 · 0笔")
         self.pos_meta_var = tk.StringVar(value="点下方磁贴选择当前 POS")
         self.result_title_var = tk.StringVar(value="卡片列表")
         self.detail_var = tk.StringVar(value="① 选机器 → ② 找卡 → ③ 确认记消费")
         self.summary_var = tk.StringVar(value="")
         self.auto_refresh_var = tk.IntVar(value=int(self.config_data.get("auto_refresh_sec") or 0))
+        self._today_swipes_cache: dict[str, Any] = {}
+        self._today_dialog: Any = None
 
         logger.info(
             "启动 UI v%s title=%s api=%s last_pos=%s",
@@ -306,6 +149,56 @@ class SingleSwipeApp(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(80, self.refresh_all)
         self._schedule_auto_refresh()
+
+    def _clean_bank_name_core(self, bank: str) -> str:
+        """提取银行核心名称，便于在 '中国民生银行' 与 '民生银行' 间建立匹配。"""
+        b = str(bank or "").strip()
+        for prefix in ("中国",):
+            if b.startswith(prefix) and len(b) > len(prefix) + 2:
+                return b[len(prefix):]
+        return b
+
+    def _get_person_bank_fund_info(self, person_name: str, bank_name: str) -> dict[str, Any] | None:
+        """根据 (持卡人, 银行) 查找资金状态记录。"""
+        p_clean = str(person_name or "").strip()
+        b_clean = str(bank_name or "").strip()
+        if not p_clean or not b_clean:
+            return None
+        exact_key = f"{p_clean}@@{b_clean}"
+        if exact_key in self.person_bank_funds:
+            return self.person_bank_funds[exact_key]
+
+        b_core = self._clean_bank_name_core(b_clean)
+        for k, v in self.person_bank_funds.items():
+            vp = str(v.get("person_name") or "").strip()
+            vb = str(v.get("bank_name") or "").strip()
+            if vp == p_clean:
+                vb_core = self._clean_bank_name_core(vb)
+                if b_clean == vb or b_core == vb_core or b_core in vb or vb_core in b_clean:
+                    return v
+        return None
+
+    def _get_person_bank_fund_status(self, person_name: str, bank_name: str) -> str:
+        """返回指定 (持卡人, 银行) 的资金状态；数据库不可用时返回 'unknown'。"""
+        if not self.__dict__.get("_fund_status_available", True):
+            return "unknown"
+        info = self._get_person_bank_fund_info(person_name, bank_name)
+        return str(info.get("fund_status") or "has_money") if info else "has_money"
+
+    def _get_bank_fund_info(self, bank_name: str) -> dict[str, Any] | None:
+        b_clean = str(bank_name or "").strip()
+        if not b_clean:
+            return None
+        if b_clean in self.bank_funds:
+            return self.bank_funds[b_clean]
+        for k, v in self.bank_funds.items():
+            if k in b_clean or b_clean in k:
+                return v
+        return None
+
+    def _get_bank_fund_status(self, bank_name: str) -> str:
+        info = self._get_bank_fund_info(bank_name)
+        return str(info.get("fund_status") or "has_money") if info else "has_money"
 
     # ── UI ──────────────────────────────────────────────
     def _card_shell(self, parent: tk.Misc, **pack_kw: Any) -> tk.Frame:
@@ -334,6 +227,9 @@ class SingleSwipeApp(tk.Tk):
             pady=1,
         )
         badge.pack(side="left")
+        if not hasattr(self, "_step_badges"):
+            self._step_badges: dict[str, tk.Label] = {}
+        self._step_badges[str(step)] = badge
         tk.Label(
             row,
             text=title,
@@ -351,6 +247,17 @@ class SingleSwipeApp(tk.Tk):
             ).pack(side="left", padx=(10, 0))
         return row
 
+    def _panel_group_label(self, parent: tk.Misc, text: str) -> tk.Frame:
+        """右侧操作栏分组标题：左右细线夹一行小字。"""
+        row = tk.Frame(parent, bg=MAC["card"])
+        row.pack(fill="x", pady=(6, 2))
+        tk.Frame(row, bg=MAC["border_soft"], height=1).pack(side="left", fill="x", expand=True, pady=5)
+        tk.Label(row, text=text, font=ui_font(8), fg=MAC["text_tertiary"], bg=MAC["card"]).pack(
+            side="left", padx=6
+        )
+        tk.Frame(row, bg=MAC["border_soft"], height=1).pack(side="left", fill="x", expand=True, pady=5)
+        return row
+
     def _render_segment(
         self,
         parent: tk.Misc,
@@ -360,14 +267,15 @@ class SingleSwipeApp(tk.Tk):
         store_attr: str,
     ) -> None:
         """macOS 分段控件：胶囊按钮组。"""
-        for w in getattr(self, store_attr, []):
+        # 彻底清空 parent 下所有控件（包括旧 bar 容器，防止空 Frame 残留挤压导致空白）
+        for child in parent.winfo_children():
             try:
-                w.destroy()
+                child.destroy()
             except tk.TclError:
                 pass
-        widgets: list[tk.Widget] = []
         bar = tk.Frame(parent, bg=MAC["fill"], padx=2, pady=2)
         bar.pack(side="left")
+        widgets: list[tk.Widget] = [bar]
         for key, label in items:
             selected = key == current
             chip = tk.Label(
@@ -376,7 +284,7 @@ class SingleSwipeApp(tk.Tk):
                 font=ui_font(9, "bold" if selected else "normal"),
                 fg="#FFFFFF" if selected else MAC["text"],
                 bg=MAC["accent"] if selected else MAC["fill"],
-                padx=12,
+                padx=10,
                 pady=4,
                 cursor="hand2",
             )
@@ -395,9 +303,11 @@ class SingleSwipeApp(tk.Tk):
             style.configure("TLabel", background=MAC["bg"], foreground=MAC["text"])
             style.configure("TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=6)
             style.configure("Search.TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=8)
+            # 紧凑模式用更薄的输入框，把高度让给结果列表。
+            style.configure("Compact.TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=3)
             style.configure(
                 "Treeview",
-                rowheight=36,
+                rowheight=28,
                 font=ui_font(10),
                 fieldbackground=MAC["card"],
                 background=MAC["card"],
@@ -454,6 +364,19 @@ class SingleSwipeApp(tk.Tk):
                 borderwidth=0,
             )
             style.map("Ghost.TButton", background=[("active", MAC["accent_soft"])], foreground=[("active", MAC["accent"])])
+            style.configure(
+                "Danger.TButton",
+                padding=(10, 6),
+                font=ui_font(9),
+                background=MAC["bg"],
+                foreground=MAC["danger"],
+                borderwidth=0,
+            )
+            style.map(
+                "Danger.TButton",
+                background=[("active", "#FFEBE9")],
+                foreground=[("active", MAC["danger"]), ("disabled", "#F3B4B0")],
+            )
             style.configure("Title.TLabel", font=ui_font(15, "bold"), background=MAC["bg"], foreground=MAC["text"])
             style.configure("Muted.TLabel", foreground=MAC["text_secondary"], background=MAC["bg"], font=ui_font(9))
             style.configure("Detail.TLabel", foreground=MAC["text"], background=MAC["card"], font=ui_font(10))
@@ -464,13 +387,13 @@ class SingleSwipeApp(tk.Tk):
 
         # ── 顶栏 ──
         header = tk.Frame(self, bg=MAC["bg"])
-        header.pack(fill="x", padx=20, pady=(14, 6))
+        header.pack(fill="x", padx=16, pady=(14, 6))
         left_h = tk.Frame(header, bg=MAC["bg"])
         left_h.pack(side="left", fill="x", expand=True)
         tk.Label(
             left_h,
             text=f"单卡消费",
-            font=ui_font(16, "bold"),
+            font=ui_font(17, "bold"),
             fg=MAC["text"],
             bg=MAC["bg"],
         ).pack(side="left")
@@ -492,14 +415,31 @@ class SingleSwipeApp(tk.Tk):
             pady=3,
         )
         self.status_pill.pack(side="left", padx=(14, 0), pady=(2, 0))
+        # 当天刷卡统计胶囊
+        self.today_pill = tk.Label(
+            left_h,
+            textvariable=self.today_stats_var,
+            font=ui_font(9, "bold"),
+            fg="#0B7285",
+            bg="#E3FAFC",
+            padx=10,
+            pady=3,
+            cursor="hand2",
+        )
+        self.today_pill.pack(side="left", padx=(8, 0), pady=(2, 0))
+        self.today_pill.bind("<Button-1>", lambda _e: self.show_today_swipes_dialog())
+
         ttk.Button(header, text="日志", style="Ghost.TButton", command=self._open_log_clicked).pack(side="right")
+        ttk.Button(header, text="当天刷卡  F6", style="Ghost.TButton", command=self.show_today_swipes_dialog).pack(
+            side="right", padx=(0, 4)
+        )
         ttk.Button(header, text="刷新  F5", style="Ghost.TButton", command=self.refresh_all).pack(
             side="right", padx=(0, 4)
         )
 
         # API 次要行（弱化，不抢主路径）
         api_row = tk.Frame(self, bg=MAC["bg"])
-        api_row.pack(fill="x", padx=20, pady=(0, 8))
+        api_row.pack(fill="x", padx=16, pady=(0, 8))
         tk.Label(api_row, text="API", font=ui_font(9), fg=MAC["text_tertiary"], bg=MAC["bg"]).pack(side="left")
         self.api_entry = ttk.Entry(api_row, width=34)
         self.api_entry.insert(0, self.api.base_url)
@@ -512,29 +452,59 @@ class SingleSwipeApp(tk.Tk):
         self.auto_combo.pack_forget()
 
         # ── ① 选机器 ──
-        pos_card = self._card_shell(self, fill="x", padx=20, pady=(0, 10))
+        pos_card = self._card_shell(self, fill="x", padx=16, pady=(0, 10))
         pos_inner = tk.Frame(pos_card, bg=MAC["card"])
-        pos_inner.pack(fill="x", padx=16, pady=14)
-        self._step_title(pos_inner, "1", "选机器", self.pos_meta_var)
+        pos_inner.pack(fill="x", padx=12, pady=12)
+        self.pos_inner = pos_inner
+        self._pos_step_row = self._step_title(pos_inner, "1", "选机器", self.pos_meta_var)
+        # 小窗口下用下拉框替代品牌胶囊，避免隐藏品牌切换入口。
+        self.brand_combo = ttk.Combobox(self._pos_step_row, state="readonly", width=10)
+        self.brand_combo.bind("<<ComboboxSelected>>", self._on_brand_combo)
+        self.brand_combo.pack_forget()
+        # 小窗口下用单行下拉替代整块磁贴看板，给结果列表留出更多高度。
+        self.pos_combo = ttk.Combobox(self._pos_step_row, state="readonly", width=30)
+        self.pos_combo.bind("<<ComboboxSelected>>", self._on_pos_combo)
+        self.pos_combo.pack_forget()
+        self._pos_combo_items: list[tuple[int, str]] = []
 
         self.brand_filter = tk.StringVar(value="")
         self.brand_chip_row = tk.Frame(pos_inner, bg=MAC["card"])
-        self.brand_chip_row.pack(fill="x", pady=(12, 8))
+        self.brand_chip_row.pack(fill="x", pady=(6, 4))
         self._brand_chip_widgets: list[tk.Widget] = []
 
-        self.pos_board = tk.Frame(pos_inner, bg=MAC["card"])
-        self.pos_board.pack(fill="x")
+        self.pos_board_container = tk.Frame(pos_inner, bg=MAC["card"], height=96)
+        self.pos_board_container.pack(fill="x")
+        self.pos_board_container.pack_propagate(False)
+
+        # 单行横向滚动：机器再多也不会把「找卡/列表」挤出屏幕。
+        self.pos_canvas = tk.Canvas(
+            self.pos_board_container, bg=MAC["card"], highlightthickness=0, height=76
+        )
+        self.pos_canvas.pack(side="top", fill="both", expand=True)
+        self.pos_scroll = ttk.Scrollbar(
+            self.pos_board_container, orient="horizontal", command=self.pos_canvas.xview
+        )
+        self.pos_scroll.pack(side="bottom", fill="x")
+        self.pos_canvas.configure(xscrollcommand=self.pos_scroll.set)
+
+        self.pos_board = tk.Frame(self.pos_canvas, bg=MAC["card"])
+        self._pos_board_window = self.pos_canvas.create_window((0, 0), window=self.pos_board, anchor="nw")
+        self.pos_board.bind("<Configure>", self._on_pos_board_configure)
+        self.pos_canvas.bind("<Configure>", self._on_pos_canvas_configure)
+        self.pos_canvas.bind("<Shift-MouseWheel>", self._on_pos_mousewheel)
         self._pos_tile_buttons: dict[int, Any] = {}
 
-        # ── ② 找卡：大搜索 + 分段筛选 ──
-        tools = self._card_shell(self, fill="x", padx=20, pady=(0, 10))
+        # ── ② 找卡：大搜索 + 智能快捷 Chip 标签 ──
+        tools = self._card_shell(self, fill="x", padx=16, pady=(0, 10))
         tools_inner = tk.Frame(tools, bg=MAC["card"])
-        tools_inner.pack(fill="x", padx=16, pady=14)
-        self._step_title(tools_inner, "2", "找卡")
+        tools_inner.pack(fill="x", padx=12, pady=12)
+        self.tools_inner = tools_inner
+        self._tools_step_row = self._step_title(tools_inner, "2", "找卡")
 
-        # 大搜索行（主操作）
+        # 主搜索行（独占一行，视觉中心）
         search_row = tk.Frame(tools_inner, bg=MAC["card"])
-        search_row.pack(fill="x", pady=(12, 10))
+        search_row.pack(fill="x", pady=(10, 6))
+        self.search_row = search_row
         search_wrap = tk.Frame(
             search_row,
             bg="#FFFFFF",
@@ -555,57 +525,110 @@ class SingleSwipeApp(tk.Tk):
         ttk.Button(search_row, text="清空", style="Ghost.TButton", command=self._clear_search).pack(
             side="left", padx=(8, 0)
         )
-        self.search_var.trace_add("write", lambda *_: self._schedule_search())
 
-        # 分段筛选行
-        filter_row = tk.Frame(tools_inner, bg=MAC["card"])
-        filter_row.pack(fill="x")
+        self.search_var.trace_add("write", lambda *_: (self._schedule_search(), self._render_quick_tags()))
 
-        left_filters = tk.Frame(filter_row, bg=MAC["card"])
-        left_filters.pack(side="left", fill="x", expand=True)
-
-        idle_block = tk.Frame(left_filters, bg=MAC["card"])
-        idle_block.pack(side="left")
-        tk.Label(
-            idle_block, text="该机未消费", font=ui_font(9), fg=MAC["text_secondary"], bg=MAC["card"]
-        ).pack(side="left", padx=(0, 8))
-        self.idle_seg_host = tk.Frame(idle_block, bg=MAC["card"])
-        self.idle_seg_host.pack(side="left")
-        self._idle_seg_widgets: list[tk.Widget] = []
-        self._refresh_idle_segment()
-
-        group_block = tk.Frame(left_filters, bg=MAC["card"])
-        group_block.pack(side="left", padx=(20, 0))
-        tk.Label(
-            group_block, text="账单组", font=ui_font(9), fg=MAC["text_secondary"], bg=MAC["card"]
-        ).pack(side="left", padx=(0, 8))
-        self.group_seg_host = tk.Frame(group_block, bg=MAC["card"])
-        self.group_seg_host.pack(side="left")
-        self._group_seg_widgets: list[tk.Widget] = []
-        self._refresh_group_segment()
-
-        right_filters = tk.Frame(filter_row, bg=MAC["card"])
-        right_filters.pack(side="right")
-        ttk.Button(right_filters, text="全选", style="Ghost.TButton", command=self._select_all_visible).pack(
-            side="left"
+        # 当前筛选摘要 + 高级筛选开关（筛选默认折叠，降低视觉噪音）
+        filter_bar = tk.Frame(tools_inner, bg=MAC["card"])
+        filter_bar.pack(fill="x", pady=(2, 0))
+        self.filter_summary_var = tk.StringVar(value="")
+        self.filter_summary_lbl = tk.Label(
+            filter_bar,
+            textvariable=self.filter_summary_var,
+            font=ui_font(9),
+            fg=MAC["text_secondary"],
+            bg=MAC["card"],
+            anchor="w",
         )
-        ttk.Button(right_filters, text="取消勾选", style="Ghost.TButton", command=self._clear_checks).pack(
-            side="left", padx=(4, 8)
+        self.filter_summary_lbl.pack(side="left")
+        self.advanced_toggle_btn = ttk.Button(
+            filter_bar, text="高级筛选 ⌄", style="Ghost.TButton", command=self._toggle_advanced_filters
         )
+        self.advanced_toggle_btn.pack(side="right")
+
+        # 高级筛选面板（默认折叠，展开后按需显示）
+        self.advanced_frame = tk.Frame(tools_inner, bg=MAC["card"])
+        self._advanced_open = False
+
+        # 排列方式
+        sort_row = tk.Frame(self.advanced_frame, bg=MAC["card"])
+        sort_row.pack(fill="x", pady=(6, 4))
         tk.Label(
-            right_filters, text="排列", font=ui_font(9), fg=MAC["text_secondary"], bg=MAC["card"]
+            sort_row, text="排列", font=ui_font(9, "bold"), fg=MAC["text_secondary"], bg=MAC["card"]
         ).pack(side="left", padx=(0, 6))
         self.group_by_combo = ttk.Combobox(
-            right_filters, state="readonly", width=10, values=["按账单组", "按银行", "按持卡人", "平铺"]
+            sort_row, state="readonly", width=9, values=["按账单组", "按银行", "按持卡人", "平铺"]
         )
         _gmap = {"bill_group": "按账单组", "bank": "按银行", "person": "按持卡人", "none": "平铺"}
         self.group_by_combo.set(_gmap.get(self.card_group_by.get(), "按账单组"))
         self.group_by_combo.bind("<<ComboboxSelected>>", self._on_group_by_changed)
         self.group_by_combo.pack(side="left")
 
+        # ── 核心属性筛选（账单组 + 消费周期 + 显示范围 + 重置）──
+        attr_row = tk.Frame(self.advanced_frame, bg=MAC["card"])
+        attr_row.pack(fill="x", pady=(4, 8))
+
+        # [属性 1] 账单组
+        tk.Label(
+            attr_row, text="账单组", font=ui_font(9, "bold"), fg=MAC["text_secondary"], bg=MAC["card"]
+        ).pack(side="left", padx=(0, 6))
+        self.group_seg_host = tk.Frame(attr_row, bg=MAC["card"])
+        self.group_seg_host.pack(side="left")
+        self._group_seg_widgets: list[tk.Widget] = []
+        self._refresh_group_segment()
+
+        # 分隔符
+        tk.Label(
+            attr_row, text="│", font=ui_font(9), fg=MAC["border"], bg=MAC["card"]
+        ).pack(side="left", padx=12)
+
+        # [属性 2] 消费周期（空闲天数）
+        tk.Label(
+            attr_row, text="消费周期", font=ui_font(9, "bold"), fg=MAC["text_secondary"], bg=MAC["card"]
+        ).pack(side="left", padx=(0, 6))
+        self.idle_seg_host = tk.Frame(attr_row, bg=MAC["card"])
+        self.idle_seg_host.pack(side="left")
+        self._idle_seg_widgets: list[tk.Widget] = []
+        self._refresh_idle_segment()
+
+        # 分隔符
+        tk.Label(
+            attr_row, text="│", font=ui_font(9), fg=MAC["border"], bg=MAC["card"]
+        ).pack(side="left", padx=12)
+
+        # [属性 3] 显示范围（全部卡片 vs 智能推荐）
+        tk.Label(
+            attr_row, text="显示范围", font=ui_font(9, "bold"), fg=MAC["text_secondary"], bg=MAC["card"]
+        ).pack(side="left", padx=(0, 6))
+        self.scope_seg_host = tk.Frame(attr_row, bg=MAC["card"])
+        self.scope_seg_host.pack(side="left")
+        self._scope_seg_widgets: list[tk.Widget] = []
+        self._refresh_scope_segment()
+
+        # 右侧：重置所有筛选按钮
+        ttk.Button(
+            attr_row, text="↺ 重置所有筛选", style="Ghost.TButton", command=self._reset_all_filters
+        ).pack(side="right")
+
+        # ── 发卡银行快捷导航 ──
+        bank_row = tk.Frame(self.advanced_frame, bg=MAC["card"])
+        bank_row.pack(fill="x", pady=(2, 2))
+
+        tk.Label(
+            bank_row, text="发卡银行", font=ui_font(9, "bold"), fg=MAC["text_secondary"], bg=MAC["card"]
+        ).pack(side="left", padx=(0, 8))
+
+        self.bank_chip_host = tk.Frame(bank_row, bg=MAC["card"])
+        self.bank_chip_host.pack(side="left", fill="x", expand=True)
+        self._bank_chip_widgets: list[tk.Widget] = []
+
+        self._render_bank_chips()
+        self._update_filter_summary()
+
         # ── ③ 列表 + 预览确认 ──
         main = tk.Frame(self, bg=MAC["bg"])
-        main.pack(fill="both", expand=True, padx=20, pady=(0, 14))
+        main.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        self.main_frame = main
 
         list_card = self._card_shell(main, side="left", fill="both", expand=True)
         list_head = tk.Frame(list_card, bg=MAC["card"])
@@ -621,77 +644,126 @@ class SingleSwipeApp(tk.Tk):
             pady=1,
         )
         step3.pack(side="left")
+        if not hasattr(self, "_step_badges"):
+            self._step_badges: dict[str, tk.Label] = {}
+        self._step_badges["3"] = step3
         self.list_title_lbl = tk.Label(
             list_head,
             textvariable=self.result_title_var,
-            font=ui_font(12, "bold"),
+            font=ui_font(13, "bold"),
             fg=MAC["text"],
             bg=MAC["card"],
         )
         self.list_title_lbl.pack(side="left", padx=(8, 0))
-        tk.Label(
+        # 列表工具栏：统计与清除选择贴近操作对象
+        self.list_summary_lbl = tk.Label(
             list_head,
             textvariable=self.summary_var,
             font=ui_font(9),
             fg=MAC["text_secondary"],
             bg=MAC["card"],
-        ).pack(side="right")
+        )
+        self.list_summary_lbl.pack(side="right", padx=(12, 0))
+        ttk.Button(list_head, text="清除选择", style="Ghost.TButton", command=self._clear_selection).pack(
+            side="right", padx=(4, 0)
+        )
 
         tree_wrap = tk.Frame(list_card, bg=MAC["card"])
         tree_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        columns = ("check", "bank", "card", "last4", "idle", "person", "status")
-        self.tree = ttk.Treeview(tree_wrap, columns=columns, show="tree headings", selectmode="browse", height=14)
+        columns = ("bank", "card", "card_no", "last4", "person", "repay_date", "idle", "status")
+        self.tree = ttk.Treeview(tree_wrap, columns=columns, show="tree headings", selectmode="browse", height=6)
         self.list_frame = list_card
+        self._all_columns = columns
         headings = {
-            "check": "选",
-            "bank": "银行",
+            "bank": "发卡银行",
             "card": "卡名",
+            "card_no": "卡号",
             "last4": "尾号",
-            "idle": "空闲",
             "person": "持卡人",
+            "repay_date": "还款日",
+            "idle": "空闲",
             "status": "状态",
         }
-        widths = {"check": 36, "bank": 100, "card": 130, "last4": 56, "idle": 72, "person": 72, "status": 48}
-        self.tree.heading("#0", text="")
-        self.tree.column("#0", width=64, minwidth=48, stretch=False)
+        widths = {
+            "bank": 118,
+            "card": 150,
+            "card_no": 168,
+            "last4": 52,
+            "person": 72,
+            "repay_date": 96,
+            "idle": 56,
+            "status": 108,
+        }
+        self._column_widths = widths
+        self.tree.heading("#0", text="", anchor="w")
+        self.tree.column("#0", width=40, minwidth=34, stretch=False)
         for col in columns:
-            self.tree.heading(col, text=headings[col])
+            align = "center" if col in ("card_no", "last4", "person", "repay_date", "idle", "status") else "w"
+            self.tree.heading(col, text=headings[col], anchor=align)
+            should_stretch = False
             self.tree.column(
                 col,
                 width=widths[col],
-                anchor="center" if col in ("check", "last4", "idle", "status") else "w",
-                stretch=col in ("bank", "card", "person"),
+                minwidth=max(40, widths[col] - 30),
+                anchor=align,
+                stretch=should_stretch,
             )
+        self._apply_responsive_columns(1180)
         # 细滚动条（macOS 列表有滚动才直观）
         yscroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=yscroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
+        # 先 pack 滚动条，避免表格 expand 吃掉它的宽度导致滚动条不可见。
         yscroll.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<MouseWheel>", lambda e: self.tree.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+        self.tree.bind("<Configure>", self._on_tree_configure)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
-        self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-1>", self._on_tree_double)
-        self.tree.bind("<space>", self._on_tree_space)
-        self.tree.tag_configure("repaid", foreground=MAC["warning"])
-        self.tree.tag_configure("swiped", foreground=MAC["text_tertiary"])
-        self.tree.tag_configure("ready", foreground=MAC["success"])
+        self.tree.bind("<Button-3>", self._on_tree_right_click)
+        self.tree.bind("<Button-2>", self._on_tree_right_click)
+        self.tree.tag_configure("repaid", foreground="#D97706")
+        self.tree.tag_configure("swiped", foreground="#6B7280")
+        self.tree.tag_configure("ready", foreground="#059669")
+        self.tree.tag_configure(
+            "under_2k",
+            background="#FEF9C3",
+            foreground="#854D0E",
+            font=ui_font(10, "bold"),
+        )
+        self.tree.tag_configure(
+            "no_money",
+            background="#FEE2E2",
+            foreground="#991B1B",
+            font=ui_font(10, "bold"),
+        )
+        self.tree.tag_configure(
+            "repaid_minimum",
+            background="#FEF3C7",
+            foreground="#B45309",
+            font=ui_font(10, "bold"),
+        )
         self.tree.tag_configure("group", foreground=MAC["text_secondary"], font=ui_font(9, "bold"))
 
-        # 右侧预览
+        # 右侧预览（宽度随窗口自适应，270~210px）
         action = tk.Frame(
             main,
             bg=MAC["card"],
             highlightbackground=MAC["border"],
             highlightthickness=1,
-            width=280,
+            width=270,
         )
-        action.pack(side="right", fill="y", padx=(12, 0))
+        action.pack(side="right", fill="y", padx=(12, 0), before=list_card)
         action.pack_propagate(False)
+        self.action_panel = action
         act_inner = tk.Frame(action, bg=MAC["card"])
-        act_inner.pack(fill="both", expand=True, padx=16, pady=16)
+        act_inner.pack(fill="both", expand=True, padx=14, pady=10)
+        act_inner.grid_columnconfigure(0, weight=1)
+        act_inner.grid_rowconfigure(2, weight=1)
+        self.act_inner = act_inner
 
         preview_head = tk.Frame(act_inner, bg=MAC["card"])
-        preview_head.pack(fill="x")
+        self.preview_head = preview_head
+        preview_head.grid(row=0, column=0, sticky="ew")
         tk.Label(
             preview_head,
             text="确认",
@@ -707,75 +779,771 @@ class SingleSwipeApp(tk.Tk):
             bg=MAC["card"],
         ).pack(side="left", padx=(8, 0), pady=(2, 0))
 
-        # 预览卡片区
+        # 预览卡片区（固定 76px 高度，不随文字折行弹性挤压）
         self.preview_shell = tk.Frame(
             act_inner,
             bg=MAC["accent_soft"],
             highlightbackground=MAC["border_soft"],
             highlightthickness=1,
+            height=68,
         )
-        self.preview_shell.pack(fill="x", pady=(12, 12))
+        self.preview_shell.grid(row=1, column=0, sticky="ew", pady=(8, 6))
+        self.preview_shell.pack_propagate(False)
+
         preview_pad = tk.Frame(self.preview_shell, bg=MAC["accent_soft"])
-        preview_pad.pack(fill="x", padx=12, pady=12)
+        preview_pad.pack(fill="both", expand=True, padx=12, pady=8)
         self.preview_title = tk.Label(
             preview_pad,
             text="尚未选卡",
-            font=ui_font(13, "bold"),
+            font=ui_font(12, "bold"),
             fg=MAC["text"],
             bg=MAC["accent_soft"],
             anchor="w",
             justify="left",
-            wraplength=230,
+            wraplength=214,
         )
         self.preview_title.pack(fill="x")
         self.preview_sub = tk.Label(
             preview_pad,
             text="先选机器，再搜索或筛选卡片",
-            font=ui_font(9),
+            font=ui_font(8),
             fg=MAC["text_secondary"],
             bg=MAC["accent_soft"],
             anchor="w",
             justify="left",
-            wraplength=230,
+            wraplength=214,
         )
-        self.preview_sub.pack(fill="x", pady=(4, 0))
+        self.preview_sub.pack(fill="x", pady=(2, 0))
+
+        # 操作按钮区底部锚定：窗口变矮时优先收缩详情区，保证按钮始终可见
+        panel_actions = tk.Frame(act_inner, bg=MAC["card"])
+        panel_actions.grid(row=3, column=0, sticky="ew")
+        self.panel_actions = panel_actions
+
+        detail_container = tk.Frame(act_inner, bg=MAC["card"])
+        detail_container.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+        self.detail_container = detail_container
 
         self.detail_label = tk.Label(
-            act_inner,
+            detail_container,
             textvariable=self.detail_var,
             font=ui_font(9),
             fg=MAC["text_secondary"],
             bg=MAC["card"],
             anchor="nw",
             justify="left",
-            wraplength=240,
+            wraplength=230,
         )
         self.detail_label.pack(anchor="nw", fill="both", expand=True)
+        detail_container.bind("<Configure>", self._on_detail_resize)
+
+        # 紧凑模式下详情被隐藏，用一块短摘要保留关键信息（不占列表高度）。
+        self.compact_summary_var = tk.StringVar(value="未选卡\n输入尾号 / 卡名后选择")
+        self.compact_summary = tk.Label(
+            act_inner,
+            textvariable=self.compact_summary_var,
+            font=ui_font(9),
+            fg=MAC["text_secondary"],
+            bg=MAC["card"],
+            anchor="nw",
+            justify="left",
+            wraplength=180,
+        )
+        self.compact_summary.grid(row=2, column=0, sticky="new", pady=(0, 6))
+        self.compact_summary.grid_remove()
 
         self.submit_btn = ttk.Button(
-            act_inner, text="确认记消费  ⏎", style="Primary.TButton", command=self.submit_swipe, state="disabled"
+            panel_actions, text="确认记消费  ⏎", style="Primary.TButton", command=self.submit_swipe, state="disabled"
         )
-        self.submit_btn.pack(fill="x", pady=(8, 6))
-        self.batch_btn = ttk.Button(
-            act_inner, text="批量记消费", style="Secondary.TButton", command=self.submit_batch, state="disabled"
+        self.submit_btn.pack(fill="x", pady=(6, 2))
+
+        self._group_common = self._panel_group_label(panel_actions, "常用操作")
+        # 次级操作常驻「更多操作」菜单，右侧只保留主路径，避免小窗被裁切
+        self._group_common.pack_forget()
+
+        self.secondary_box = tk.Frame(panel_actions, bg=MAC["card"])
+        self.secondary_box.pack(fill="x")
+        self.secondary_box.pack_forget()
+        self.repay_btn = ttk.Button(
+            self.secondary_box, text="💳 账单还款", style="Secondary.TButton", command=self.submit_repayment, state="disabled"
         )
-        self.batch_btn.pack(fill="x", pady=(0, 6))
-        ttk.Button(act_inner, text="清除选择", style="Ghost.TButton", command=self._clear_selection).pack(fill="x")
-        tk.Label(
-            act_inner,
-            text="空格勾选 · 双击提交\nCtrl+A 全选 · Esc 清除",
+        self.repay_btn.pack(fill="x", pady=(0, 3))
+        self.rebind_btn = ttk.Button(
+            self.secondary_box, text="🔄 换绑卡片 (同名同行)", style="Ghost.TButton", command=self._open_current_rebind_dialog, state="disabled"
+        )
+        self.rebind_btn.pack(fill="x", pady=(0, 3))
+        self.rename_btn = ttk.Button(
+            self.secondary_box, text="✏️ 修改卡名", style="Ghost.TButton", command=self._open_edit_card_name_dialog, state="disabled"
+        )
+        self.rename_btn.pack(fill="x", pady=(0, 3))
+        self.fund_status_btn = ttk.Button(
+            self.secondary_box, text="💰 资金状态", style="Ghost.TButton", command=self._open_fund_status_popup, state="disabled"
+        )
+        self.fund_status_btn.pack(fill="x", pady=(0, 3))
+        self.bank_fund_btn = self.fund_status_btn
+        # 产品定位为单笔消费：不再提供批量入口，更多操作只保留账单级工具。
+        self.more_btn = ttk.Button(
+            panel_actions, text="更多操作 ▾", style="Ghost.TButton", command=self._show_more_menu
+        )
+        self.more_btn.pack(fill="x", pady=(4, 2))
+
+        self._group_danger = self._panel_group_label(panel_actions, "危险操作")
+        # 危险操作不常驻主面板，只从「更多操作」进入，避免小窗口挤掉主按钮。
+        self._group_danger.pack_forget()
+
+        self.delete_btn = ttk.Button(
+            panel_actions, text="🗑️ 删除账单", style="Danger.TButton", command=self.submit_delete_bills, state="disabled"
+        )
+        self.panel_hint = tk.Label(
+            panel_actions,
+            text="↑↓ 选择 · ⏎ 提交\n双击直接确认 · Esc 清除",
             font=ui_font(8),
             fg=MAC["text_tertiary"],
             bg=MAC["card"],
             justify="left",
-        ).pack(anchor="sw", pady=(14, 0))
+        )
+        # 快捷键提示不常驻，避免在 760 高度下挤掉主按钮；从「更多操作」查看。
 
+        self.bind("<F2>", lambda _e: self._open_edit_card_name_dialog())
         self.bind("<F5>", lambda _e: self.refresh_all())
+        self.bind("<F6>", lambda _e: self.show_today_swipes_dialog())
+        self.bind("<Control-t>", lambda _e: self.show_today_swipes_dialog())
+        self.bind("<Control-T>", lambda _e: self.show_today_swipes_dialog())
         self.bind("<Return>", self._on_enter)
         self.bind("<Escape>", self._on_escape)
-        self.bind("<Control-a>", self._on_ctrl_a)
-        self.bind("<Control-A>", self._on_ctrl_a)
+        self.bind("<Configure>", self._on_window_configure)
+        self._update_filter_summary()
+        self._update_step_states()
         self.search_entry.focus_set()
+
+    def _apply_responsive_columns(self, width: int) -> None:
+        """按窗口宽度隐藏低优先级列，避免 820x560 下表格被裁切。"""
+        tree = getattr(self, "tree", None)
+        if tree is None or not hasattr(self, "_all_columns"):
+            return
+        all_cols = list(self._all_columns)
+        if width >= 1150:
+            visible = all_cols
+        elif width >= 1010:
+            visible = [c for c in all_cols if c != "card_no"]
+        elif width >= 950:
+            visible = [c for c in all_cols if c not in ("card_no", "idle")]
+        elif width >= 870:
+            visible = [c for c in all_cols if c not in ("card_no", "idle", "repay_date")]
+        else:
+            visible = [c for c in all_cols if c not in ("card_no", "idle", "repay_date", "person")]
+        try:
+            tree.configure(displaycolumns=visible)
+        except tk.TclError:
+            pass
+        self._layout_column_widths(visible, tree.winfo_width() if tree.winfo_ismapped() else 0)
+
+    def _layout_column_widths(self, visible: list[str], tree_width: int) -> None:
+        """把表格多出来的宽度按比例分给可见列，大窗口下不留下整块空白。"""
+        tree = getattr(self, "tree", None)
+        base = getattr(self, "_column_widths", None)
+        if tree is None or not base or tree_width <= 1:
+            return
+        total = sum(base.get(c, 0) for c in visible)
+        if total <= 0:
+            return
+        extra = tree_width - 40 - total  # 40 = 左侧树列（分组缩进）
+        leftover = 0
+        if extra > 0:
+            shares = [int(extra * base.get(c, 0) / total) for c in visible]
+            leftover = extra - sum(shares)
+        else:
+            shares = [0] * len(visible)
+            # 空间不足时按可读性顺序回收，避免卡号等关键列被裁掉半个数字。
+            floors = {
+                "card": 122,
+                "bank": 110,
+                "repay_date": 90,
+                "person": 66,
+                "idle": 50,
+                "status": 100,
+                "last4": 48,
+                "card_no": 150,
+            }
+            deficit = -extra
+            for col in ("card", "bank", "person", "idle", "repay_date", "last4", "status", "card_no"):
+                if deficit <= 0:
+                    break
+                if col not in visible:
+                    continue
+                room = base.get(col, 0) - floors.get(col, 40)
+                take = min(deficit, max(0, room))
+                shares[visible.index(col)] = -take
+                deficit -= take
+        try:
+            for idx, col in enumerate(visible):
+                grow = shares[idx] + (leftover if idx == len(visible) - 1 else 0)
+                tree.column(col, width=max(40, base.get(col, 60) + grow), stretch=False)
+        except tk.TclError:
+            pass
+
+    def _on_tree_configure(self, event: tk.Event) -> None:
+        width = int(event.width)
+        if width == getattr(self, "_last_tree_width", -1):
+            return
+        self._last_tree_width = width
+        tree = self.tree
+        try:
+            visible = [c for c in self._all_columns if c in tree.cget("displaycolumns")]
+        except tk.TclError:
+            return
+        self._layout_column_widths(visible, width)
+
+    def _on_window_configure(self, event: tk.Event) -> None:
+        """窗口尺寸变化时：调整右侧栏宽度，并切换小窗紧凑模式。"""
+        if event.widget is not self:
+            return
+        width, height = int(event.width), int(event.height)
+        if (width, height) == getattr(self, "_last_layout_size", None):
+            return
+        self._last_layout_size = (width, height)
+        if not hasattr(self, "detail_label") or not hasattr(self, "preview_head"):
+            return
+        self._apply_responsive_columns(width)
+        target = 270 if width >= 1100 else 250 if width >= 950 else 230 if width >= 860 else 210
+        try:
+            if int(self.action_panel.cget("width")) != target:
+                self.action_panel.configure(width=target)
+                self.detail_label.configure(wraplength=max(170, target - 40))
+                self.preview_title.configure(wraplength=max(150, target - 56))
+                self.preview_sub.configure(wraplength=max(150, target - 56))
+        except tk.TclError:
+            pass
+        compact = height < 700
+        if compact != getattr(self, "_compact_mode", None):
+            self._compact_mode = compact
+            self._apply_compact_mode(compact)
+
+    def _on_quick_bank_tag(self, bank_full: str) -> None:
+        """点击银行标签：切换搜索词为该银行，再次点击取消。"""
+        curr = (self.search_var.get() or "").strip()
+        if bank_full in curr or (curr in bank_full and bool(curr)):
+            self.search_var.set("")
+        else:
+            self.search_var.set(bank_full)
+        self._render_bank_chips()
+
+    def _refresh_scope_segment(self) -> None:
+        """刷新显示范围分段控件：智能推荐 vs 全部卡片。"""
+        if not hasattr(self, "scope_seg_host"):
+            return
+
+        def pick(key: str) -> None:
+            self._show_all = (key == "all")
+            self._refresh_scope_segment()
+            self._render_results(auto_select_first=False)
+            self._update_detail()
+
+        current_key = "all" if getattr(self, "_show_all", False) else "recommended"
+        self._render_segment(
+            self.scope_seg_host,
+            [("recommended", "智能推荐"), ("all", "全部卡片")],
+            current_key,
+            pick,
+            "_scope_seg_widgets",
+        )
+        self._update_filter_summary()
+
+    def _reset_all_filters(self) -> None:
+        """重置所有筛选：清空搜索框、账单组、消费周期，展示全部卡片。"""
+        self.search_var.set("")
+        self.bill_group_filter.set("all")
+        self.idle_mode.set("off")
+        self._show_all = True
+        self._refresh_group_segment()
+        self._refresh_idle_segment()
+        self._refresh_scope_segment()
+        self._render_bank_chips()
+        self._render_results(auto_select_first=True)
+        self._update_detail()
+
+    def _render_quick_tags(self) -> None:
+        """全量刷新所有筛选行：保持向后兼容。"""
+        self._refresh_group_segment()
+        self._refresh_idle_segment()
+        self._refresh_scope_segment()
+        self._render_bank_chips()
+
+    def _toggle_advanced_filters(self) -> None:
+        """展开/折叠高级筛选面板。"""
+        if not hasattr(self, "advanced_frame"):
+            return
+        self._advanced_open = not getattr(self, "_advanced_open", False)
+        if self._advanced_open:
+            self.advanced_frame.pack(fill="x", pady=(4, 0))
+            self.advanced_toggle_btn.configure(text="高级筛选 ⌃")
+        else:
+            self.advanced_frame.pack_forget()
+            self.advanced_toggle_btn.configure(text="高级筛选 ⌄")
+
+    def _show_more_menu(self) -> None:
+        """次级操作菜单：低频账单工具收纳于此。"""
+        menu = tk.Menu(self, tearoff=0)
+        for label, btn, cmd in (
+            ("账单还款", self.repay_btn, self.submit_repayment),
+            ("换绑卡片", self.rebind_btn, self._open_current_rebind_dialog),
+            ("修改卡名", self.rename_btn, self._open_edit_card_name_dialog),
+            ("资金状态", self.fund_status_btn, self._open_fund_status_popup),
+        ):
+            menu.add_command(label=label, font=ui_font(10), state=str(btn.cget("state")), command=cmd)
+        menu.add_separator()
+        menu.add_command(
+            label="⌨ 快捷键说明",
+            font=ui_font(10),
+            command=self._show_shortcuts,
+        )
+        menu.add_command(
+            label="🗑️ 删除账单（高危）",
+            font=ui_font(10),
+            state=str(self.delete_btn.cget("state")),
+            command=self.submit_delete_bills,
+        )
+        x = self.more_btn.winfo_rootx()
+        y = self.more_btn.winfo_rooty() + self.more_btn.winfo_height()
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _show_shortcuts(self) -> None:
+        messagebox.showinfo(
+            "快捷键",
+            "F5  刷新\n"
+            "F6 / Ctrl+T  当天刷卡\n"
+            "F2  修改卡名\n"
+            "↑ / ↓  选择卡片\n"
+            "Enter  提交当前卡片\n"
+            "Esc  清除检索 / 选择\n"
+            "双击  直接确认提交",
+            parent=self,
+        )
+
+    def _apply_compact_mode(self, compact: bool) -> None:
+        """小窗口模式：收起 POS 磁贴与预览详情，保证结果列表有足够高度。"""
+        try:
+            badges = getattr(self, "_step_badges", {})
+            if compact:
+                for w in (self.preview_head, self.preview_shell, self.detail_container):
+                    w.grid_remove()
+                self.compact_summary.grid()
+                for w in (self.panel_hint, self._group_danger, self.delete_btn):
+                    w.pack_forget()
+                # 步骤 2 被收起后，单独保留 1/3 编号会造成跳号，索性只留标题。
+                for b in badges.values():
+                    b.pack_forget()
+                self.act_inner.grid_rowconfigure(2, weight=0)
+                if hasattr(self, "_tools_step_row"):
+                    self._tools_step_row.pack_forget()
+                if hasattr(self, "brand_chip_row"):
+                    self.brand_chip_row.pack_forget()
+                if hasattr(self, "pos_board_container"):
+                    self.pos_board_container.pack_forget()
+                if hasattr(self, "pos_combo"):
+                    self._sync_pos_combo()
+                if hasattr(self, "pos_inner"):
+                    self.pos_inner.pack_configure(pady=(6, 6))
+                if hasattr(self, "tools_inner"):
+                    self.tools_inner.pack_configure(pady=(6, 6))
+                if hasattr(self, "search_row"):
+                    self.search_row.pack_configure(pady=(6, 4))
+                if hasattr(self, "search_entry"):
+                    self.search_entry.pack_configure(ipady=2)
+                    self.search_entry.configure(style="Compact.TEntry")
+                if hasattr(self, "main_frame"):
+                    self.main_frame.pack_configure(pady=(0, 8))
+                self.act_inner.pack_configure(padx=10, pady=4)
+                self.submit_btn.pack_configure(pady=(4, 2))
+                self.more_btn.pack_configure(pady=(3, 2))
+            else:
+                for b in badges.values():
+                    if not b.winfo_manager():
+                        siblings = b.master.winfo_children()
+                        if len(siblings) > 1:
+                            b.pack(side="left", before=siblings[1])
+                        else:
+                            b.pack(side="left")
+                if hasattr(self, "_tools_step_row") and not self._tools_step_row.winfo_manager():
+                    self._tools_step_row.pack(fill="x", before=self.search_row)
+                if hasattr(self, "pos_combo"):
+                    self.pos_combo.pack_forget()
+                if hasattr(self, "pos_board_container") and not self.pos_board_container.winfo_manager():
+                    self.pos_board_container.pack(fill="x", after=self._pos_step_row)
+                if hasattr(self, "pos_inner"):
+                    self.pos_inner.pack_configure(pady=12)
+                if hasattr(self, "tools_inner"):
+                    self.tools_inner.pack_configure(pady=12)
+                if hasattr(self, "search_row"):
+                    self.search_row.pack_configure(pady=(10, 6))
+                if hasattr(self, "search_entry"):
+                    self.search_entry.pack_configure(ipady=6)
+                    self.search_entry.configure(style="Search.TEntry")
+                if hasattr(self, "main_frame"):
+                    self.main_frame.pack_configure(pady=(0, 14))
+                self._render_brand_chips([b for b, _ in self._group_pos_by_brand()])
+                self.act_inner.pack_configure(padx=14, pady=14)
+                self.act_inner.grid_rowconfigure(2, weight=1)
+                self.submit_btn.pack_configure(pady=(8, 3))
+                self.more_btn.pack_configure(pady=(5, 3))
+                self.preview_head.grid()
+                self.preview_shell.grid()
+                self.detail_container.grid()
+                self.compact_summary.grid_remove()
+        except tk.TclError:
+            pass
+
+    def _update_filter_summary(self) -> None:
+        """刷新筛选摘要文案，折叠状态下也能看到当前生效条件。"""
+        if not hasattr(self, "filter_summary_var"):
+            return
+        # 流程引导：未选机器时优先提示，避免误以为搜索已生效
+        if getattr(self, "selected_pos_id", None) is None:
+            self.filter_summary_var.set("请先选择一台 POS 机器")
+            if hasattr(self, "filter_summary_lbl"):
+                self.filter_summary_lbl.configure(fg=MAC["warning"])
+            return
+        if hasattr(self, "filter_summary_lbl"):
+            self.filter_summary_lbl.configure(fg=MAC["text_secondary"])
+        group = str(self.bill_group_filter.get() or "all")
+        group_text = "全部账单" if group == "all" else f"账单组 {('G' + group) if group.isdigit() else group}"
+        idle_text = {"off": "不限周期", "30": "≥1个月未刷", "60": "≥2个月未刷"}.get(
+            str(self.idle_mode.get() or "off"), "不限周期"
+        )
+        scope_text = "全部卡片" if getattr(self, "_show_all", False) else "智能推荐"
+        self.filter_summary_var.set(" · ".join([group_text, idle_text, scope_text]))
+
+    def _update_step_states(self) -> None:
+        """轻量步骤态：已完成=绿、当前=蓝、未开始=灰。"""
+        badges = getattr(self, "_step_badges", None)
+        if not badges:
+            return
+        has_pos = getattr(self, "selected_pos_id", None) is not None
+        has_card = getattr(self, "selected_bill_id", None) is not None
+        states = {
+            "1": "done" if has_pos else "current",
+            "2": "done" if has_card else ("current" if has_pos else "pending"),
+            "3": "current" if has_card else "pending",
+        }
+        colors = {"done": MAC["success"], "current": MAC["accent"], "pending": "#C7C7CC"}
+        for step, state in states.items():
+            badge = badges.get(step)
+            if badge is None:
+                continue
+            try:
+                badge.configure(bg=colors[state])
+            except tk.TclError:
+                pass
+
+    def _render_bank_chips(self) -> None:
+        """渲染第 3 行：发卡银行快捷导航 Chip（首项为全部银行，后接各大银行简称+最后消费日）。"""
+        for w in getattr(self, "_bank_chip_widgets", []):
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+        self._bank_chip_widgets: list[tk.Widget] = []
+        if not hasattr(self, "bank_chip_host"):
+            return
+
+        q_text = (self.search_var.get() or "").strip()
+
+        # 收集账单表中所有银行信息
+        bank_info: dict[str, dict] = {}
+        for c in getattr(self, "cards", []):
+            b_full = str(c.get("bank_name") or "").strip()
+            if not b_full:
+                continue
+            if b_full.startswith("中国银行"):
+                short_b = "中行"
+            elif b_full.startswith("中国工商银行") or b_full.startswith("工商银行"):
+                short_b = "工行"
+            elif b_full.startswith("中国农业银行") or b_full.startswith("农业银行"):
+                short_b = "农行"
+            elif b_full.startswith("中国建设银行") or b_full.startswith("建设银行"):
+                short_b = "建行"
+            elif b_full.startswith("交通银行"):
+                short_b = "交行"
+            elif b_full.startswith("招商银行"):
+                short_b = "招行"
+            elif b_full.startswith("中信银行"):
+                short_b = "中信行"
+            elif b_full.startswith("中国光大银行") or b_full.startswith("光大银行"):
+                short_b = "光大行"
+            elif b_full.startswith("中国民生银行") or b_full.startswith("民生银行"):
+                short_b = "民生行"
+            elif b_full.startswith("中国平安银行") or b_full.startswith("平安银行"):
+                short_b = "平安行"
+            elif b_full.startswith("上海浦东发展银行") or b_full.startswith("浦发银行"):
+                short_b = "浦发行"
+            elif b_full.startswith("中国邮政储蓄银行") or b_full.startswith("邮政储蓄银行"):
+                short_b = "邮储行"
+            elif b_full.startswith("兴业银行"):
+                short_b = "兴业行"
+            elif b_full.startswith("华夏银行"):
+                short_b = "华夏行"
+            elif b_full.startswith("汇丰银行"):
+                short_b = "汇丰行"
+            elif b_full.startswith("河北银行"):
+                short_b = "河北行"
+            else:
+                short_b = (
+                    b_full.replace("中国", "")
+                    .replace("股份有限公司", "")
+                    .replace("有限责任公司", "")
+                    .replace("银行", "行")
+                )
+            info = bank_info.setdefault(short_b, {"count": 0, "last_swipe": None, "full_names": set()})
+            info["count"] += 1
+            info["full_names"].add(b_full)
+            last = str(c.get("pos_last_swipe_at") or "").strip()
+            if last:
+                if info["last_swipe"] is None or last > info["last_swipe"]:
+                    info["last_swipe"] = last
+
+        # 检查当前是否有银行处于激活搜索状态
+        any_bank_active = False
+        sorted_banks = sorted(bank_info.keys(), key=lambda k: -bank_info[k]["count"])
+        for short_b in sorted_banks:
+            info = bank_info[short_b]
+            for bf in info["full_names"]:
+                if bf in q_text or (q_text in bf and bool(q_text)):
+                    any_bank_active = True
+                    break
+            if any_bank_active:
+                break
+
+        # 1. 首个 Chip：「全部银行」
+        all_active = not any_bank_active
+        bg_all = MAC["accent"] if all_active else MAC["fill"]
+        fg_all = "#FFFFFF" if all_active else MAC["text"]
+        bd_all = MAC["accent"] if all_active else MAC["border_soft"]
+
+        chip_all = tk.Frame(
+            self.bank_chip_host,
+            bg=bg_all,
+            highlightbackground=bd_all,
+            highlightthickness=1,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        )
+        chip_all.pack(side="left", padx=(0, 6))
+        lbl_all = tk.Label(
+            chip_all,
+            text="全部银行",
+            font=ui_font(9, "bold" if all_active else "normal"),
+            fg=fg_all,
+            bg=bg_all,
+            cursor="hand2",
+        )
+        lbl_all.pack(pady=4)
+
+        def on_all_banks_click(_e: Any = None) -> None:
+            self.search_var.set("")
+            self._render_bank_chips()
+
+        chip_all.bind("<Button-1>", on_all_banks_click)
+        lbl_all.bind("<Button-1>", on_all_banks_click)
+        self._bank_chip_widgets.append(chip_all)
+
+        # 2. 各银行 Chips
+        for short_b in sorted_banks:
+            info = bank_info[short_b]
+            last_swipe = info["last_swipe"]
+            # 格式化日期：提取 MM-DD，如 10-12
+            if last_swipe:
+                date_part = last_swipe[:10]
+                if len(date_part) == 10 and date_part[4] == "-" and date_part[7] == "-":
+                    date_str = date_part[5:]
+                else:
+                    date_str = date_part
+            else:
+                date_str = "从未"
+
+            b_full = min(info["full_names"], key=len)
+            is_active = b_full in q_text or (q_text in b_full and bool(q_text))
+
+            # 保持银行 Chip 纯净导航筛选风格（不加红黄污染）
+            bg = MAC["accent"] if is_active else MAC["fill"]
+            fg = "#FFFFFF" if is_active else MAC["text"]
+            fg_sub = "#DDEEFF" if is_active else MAC["text_tertiary"]
+            bd_color = MAC["accent"] if is_active else MAC["border_soft"]
+            date_display = date_str
+
+            chip = tk.Frame(
+                self.bank_chip_host,
+                bg=bg,
+                highlightbackground=bd_color,
+                highlightthickness=1,
+                padx=8,
+                pady=2,
+                cursor="hand2",
+            )
+            chip.pack(side="left", padx=(0, 5))
+
+            lbl_name = tk.Label(
+                chip,
+                text=short_b,
+                font=ui_font(9, "bold"),
+                fg=fg,
+                bg=bg,
+                justify="center",
+                cursor="hand2",
+            )
+            lbl_name.pack()
+            lbl_date = tk.Label(
+                chip,
+                text=date_display,
+                font=ui_font(8),
+                fg=fg_sub,
+                bg=bg,
+                justify="center",
+                cursor="hand2",
+            )
+            lbl_date.pack()
+
+            def make_click_handler(target_full: str):
+                return lambda _e: self._on_quick_bank_tag(target_full)
+
+            def make_rc_handler(target_full: str, target_short: str):
+                return lambda e: self._on_bank_chip_right_click(e, target_full, target_short)
+
+            cb = make_click_handler(b_full)
+            rc = make_rc_handler(b_full, short_b)
+
+            for w in (chip, lbl_name, lbl_date):
+                w.bind("<Button-1>", cb)
+                w.bind("<Button-3>", rc)
+                w.bind("<Button-2>", rc)
+
+            self._bank_chip_widgets.append(chip)
+
+    def _on_bank_chip_right_click(self, event: tk.Event, bank_full: str, bank_short: str) -> None:
+        """右键点击发卡银行 Chip：快速过滤查看该银行卡片。"""
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(
+            label=f"🔍 仅看【{bank_short}】卡片",
+            font=ui_font(10),
+            command=lambda: self._on_quick_bank_tag(bank_full),
+        )
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def update_person_bank_fund(
+        self,
+        person_name: str,
+        bank_name: str,
+        target_status: str,
+    ) -> None:
+        """更新指定 (持卡人, 发卡银行) 的资金状态：'has_money' | 'under_2k' | 'no_money'。"""
+        clean_p = str(person_name or "").strip()
+        clean_b = str(bank_name or "").strip()
+        if not clean_p or not clean_b:
+            return
+
+        from datetime import date
+        today_str = date.today().strftime("%Y-%m-%d")
+
+        next_reset: str | None = None
+        if target_status in ("under_2k", "no_money"):
+            dates = []
+            for c in self.cards:
+                cp = str(c.get("person_name") or "").strip()
+                cb = str(c.get("bank_name") or "").strip()
+                if cp == clean_p and (clean_b in cb or cb in clean_b):
+                    d = str(c.get("repayment_date") or "").strip()
+                    if d:
+                        dates.append(d)
+            if dates:
+                upcoming = sorted([d for d in dates if d >= today_str])
+                next_reset = upcoming[0] if upcoming else sorted(dates)[0]
+
+        try:
+            ok, msg = execute_update_person_bank_fund_status(
+                clean_p, clean_b, target_status, next_reset, self.config_data
+            )
+        except Exception as exc:
+            ok, msg = False, str(exc)
+            logger.warning("更新资金状态失败: %s", exc)
+        if ok:
+            self._fund_status_available = True
+            try:
+                self.person_bank_funds = fetch_all_person_bank_fund_status(self.config_data)
+            except Exception as exc:
+                self._fund_status_available = False
+                logger.warning("资金状态已更新，但刷新缓存失败: %s", exc)
+            self._render_results(auto_select_first=False)
+            self._update_detail()
+            self._update_submit_state()
+            status_desc = {
+                "has_money": "🟢 有钱",
+                "under_2k": "🟡 低于2K",
+                "no_money": "🔴 没钱",
+            }.get(target_status, target_status)
+            tip = f"已将【{clean_p} · {clean_b}】标记为【{status_desc}】"
+            if next_reset and target_status in ("under_2k", "no_money"):
+                tip += f"（还款日 {next_reset} 过后将自动重置为有钱）"
+            self.status_var.set(tip)
+            logger.info(tip)
+        else:
+            messagebox.showerror("更新失败", msg, parent=self)
+
+    def _open_fund_status_popup(self, event: tk.Event | None = None) -> None:
+        """点击右侧面板资金按钮，弹出有钱/低于2K/没钱选择菜单。"""
+        card = self._selected_card()
+        if not card:
+            return
+        clean_p = str(card.get("person_name") or "").strip()
+        clean_b = str(card.get("bank_name") or "").strip()
+        if not clean_p or not clean_b:
+            return
+
+        menu = tk.Menu(self, tearoff=0)
+        curr = self._get_person_bank_fund_status(clean_p, clean_b)
+
+        menu.add_command(
+            label=f"{'✔ ' if curr == 'has_money' else '    '}🟢 有钱 (额度充足/可刷)",
+            font=ui_font(10, "bold" if curr == "has_money" else "normal"),
+            command=lambda: self.update_person_bank_fund(clean_p, clean_b, "has_money"),
+        )
+        menu.add_command(
+            label=f"{'✔ ' if curr == 'under_2k' else '    '}🟡 低于2K (额度紧张)",
+            font=ui_font(10, "bold" if curr == "under_2k" else "normal"),
+            command=lambda: self.update_person_bank_fund(clean_p, clean_b, "under_2k"),
+        )
+        menu.add_command(
+            label=f"{'✔ ' if curr == 'no_money' else '    '}🔴 没钱 (无可用额度)",
+            font=ui_font(10, "bold" if curr == "no_money" else "normal"),
+            command=lambda: self.update_person_bank_fund(clean_p, clean_b, "no_money"),
+        )
+
+        try:
+            if event and hasattr(event, "x_root"):
+                x, y = event.x_root, event.y_root
+            elif hasattr(self, "fund_status_btn"):
+                x = self.fund_status_btn.winfo_rootx()
+                y = self.fund_status_btn.winfo_rooty() + self.fund_status_btn.winfo_height()
+            else:
+                x, y = self.winfo_pointerxy()
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def toggle_bank_fund_status(self, bank_full: str, target_status: str | None = None) -> None:
+        """向后兼容的银行资金切换方法。"""
+        card = self._selected_card()
+        clean_p = str(card.get("person_name") or "").strip() if card else ""
+        if clean_p:
+            self.update_person_bank_fund(clean_p, bank_full, target_status or "has_money")
+
+    def _toggle_current_card_bank_fund(self) -> None:
+        self._open_fund_status_popup()
 
     def _refresh_idle_segment(self) -> None:
         def pick(key: str) -> None:
@@ -787,11 +1555,12 @@ class SingleSwipeApp(tk.Tk):
 
         self._render_segment(
             self.idle_seg_host,
-            [("off", "全部"), ("30", "≥1个月"), ("60", "≥2个月")],
+            [("off", "全部周期"), ("30", "≥1个月未刷"), ("60", "≥2个月未刷")],
             self.idle_mode.get(),
             pick,
             "_idle_seg_widgets",
         )
+        self._update_filter_summary()
 
     def _refresh_group_segment(self) -> None:
         def pick(key: str) -> None:
@@ -808,6 +1577,7 @@ class SingleSwipeApp(tk.Tk):
             pick,
             "_group_seg_widgets",
         )
+        self._update_filter_summary()
 
     # ── prefs ───────────────────────────────────────────
     def _persist_prefs(self) -> None:
@@ -873,7 +1643,16 @@ class SingleSwipeApp(tk.Tk):
         self.busy = busy
         if busy:
             self.submit_btn.configure(state="disabled")
-            self.batch_btn.configure(state="disabled")
+            if hasattr(self, "repay_btn"):
+                self.repay_btn.configure(state="disabled")
+            if hasattr(self, "rebind_btn"):
+                self.rebind_btn.configure(state="disabled")
+            if hasattr(self, "rename_btn"):
+                self.rename_btn.configure(state="disabled")
+            if hasattr(self, "delete_btn"):
+                self.delete_btn.configure(state="disabled")
+            if hasattr(self, "bank_fund_btn"):
+                self.bank_fund_btn.configure(state="disabled")
         else:
             self._update_submit_state()
 
@@ -890,7 +1669,6 @@ class SingleSwipeApp(tk.Tk):
 
     def _on_idle_mode_changed(self) -> None:
         logger.info("空闲筛选切换 mode=%s", self.idle_mode.get())
-        self.checked_bill_ids.clear()
         self.selected_bill_id = None
         self._persist_prefs()
         self._render_results(auto_select_first=False)
@@ -898,7 +1676,6 @@ class SingleSwipeApp(tk.Tk):
 
     def _on_group_filter_changed(self) -> None:
         logger.info("账单组筛选 g=%s", self.bill_group_filter.get())
-        self.checked_bill_ids.clear()
         self._persist_prefs()
         self._render_results(auto_select_first=False)
 
@@ -995,6 +1772,23 @@ class SingleSwipeApp(tk.Tk):
         if not current or current not in brands:
             current = brands[0] if brands else ""
             self.brand_filter.set(current)
+        if hasattr(self, "brand_chip_row") and hasattr(self, "pos_board_container"):
+            if len(brands) <= 1 or getattr(self, "_compact_mode", False):
+                self.brand_chip_row.pack_forget()
+            elif not self.brand_chip_row.winfo_manager():
+                self.brand_chip_row.pack(
+                    fill="x", pady=(6, 4), before=self.pos_board_container
+                )
+        if hasattr(self, "brand_combo"):
+            self.brand_combo.configure(values=brands)
+            if current:
+                self.brand_combo.set(current)
+            show_combo = bool(brands) and getattr(self, "_compact_mode", False) and len(brands) > 1
+            if show_combo:
+                if not self.brand_combo.winfo_manager():
+                    self.brand_combo.pack(side="right", padx=(6, 0))
+            else:
+                self.brand_combo.pack_forget()
 
         for brand in brands:
             selected = brand == self.brand_filter.get()
@@ -1004,8 +1798,8 @@ class SingleSwipeApp(tk.Tk):
                 font=ui_font(9, "bold" if selected else "normal"),
                 fg="#FFFFFF" if selected else MAC["text"],
                 bg=MAC["accent"] if selected else MAC["fill"],
-                padx=14,
-                pady=6,
+                padx=10,
+                pady=4,
                 cursor="hand2",
             )
             btn.pack(side="left", padx=(0, 6))
@@ -1019,14 +1813,86 @@ class SingleSwipeApp(tk.Tk):
         logger.info("切换品牌 chip=%s", brand)
         self._render_pos_board()
 
+    def _on_brand_combo(self, _event: Any = None) -> None:
+        brand = str(self.brand_combo.get() or "").strip()
+        if not brand or brand == self.brand_filter.get():
+            return
+        self.brand_filter.set(brand)
+        logger.info("切换品牌 combo=%s", brand)
+        self._render_pos_board()
+
+    def _sync_pos_combo(self) -> None:
+        """紧凑模式下的 POS 下拉：列出全部启用机器，不受品牌筛选影响。"""
+        if not hasattr(self, "pos_combo"):
+            return
+        items: list[tuple[int, str]] = []
+        for pos in self.pos_machines:
+            try:
+                pid = int(pos["id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            name = str(pos.get("name") or f"POS#{pid}")
+            brand = self._brand_name(pos)
+            items.append((pid, f"{pid} · {name}（{brand}）"))
+        self._pos_combo_items = items
+        self.pos_combo.configure(values=[label for _pid, label in items])
+        selected_label = next(
+            (label for pid, label in items if pid == self.selected_pos_id), ""
+        )
+        self.pos_combo.set(selected_label)
+        if getattr(self, "_compact_mode", False):
+            if not self.pos_combo.winfo_manager():
+                self.pos_combo.pack(side="right", padx=(6, 0))
+        else:
+            self.pos_combo.pack_forget()
+
+    def _on_pos_combo(self, _event: Any = None) -> None:
+        label = str(self.pos_combo.get() or "")
+        pos_id = next((pid for pid, text in self._pos_combo_items if text == label), None)
+        if pos_id is not None:
+            self._select_pos(pos_id)
+
+    def _on_pos_board_configure(self, _event: Any = None) -> None:
+        """滚动区域随磁贴内容更新。"""
+        try:
+            self.pos_canvas.configure(scrollregion=self.pos_canvas.bbox("all"))
+            self._resize_pos_board()
+        except tk.TclError:
+            pass
+
+    def _on_pos_canvas_configure(self, event: tk.Event) -> None:
+        self._resize_pos_board(int(event.width))
+
+    def _resize_pos_board(self, canvas_width: int | None = None) -> None:
+        if not hasattr(self, "pos_canvas") or not hasattr(self, "pos_board"):
+            return
+        if canvas_width is None:
+            canvas_width = self.pos_canvas.winfo_width()
+        try:
+            need = max(canvas_width, self.pos_board.winfo_reqwidth())
+            if getattr(self, "_pos_board_width", None) == need:
+                return
+            self._pos_board_width = need
+            self.pos_canvas.itemconfigure(self._pos_board_window, width=need)
+        except tk.TclError:
+            pass
+
+    def _on_pos_mousewheel(self, event: tk.Event) -> str:
+        try:
+            self.pos_canvas.xview_scroll(int(-1 * (event.delta / 120)), "units")
+        except tk.TclError:
+            pass
+        return "break"
+
     def _render_pos_board(self) -> None:
-        """只显示当前品牌的磁贴，一屏排开，无滚动条。"""
+        """只显示当前品牌的磁贴，单行横向滚动，避免挤压下方列表。"""
         for child in self.pos_board.winfo_children():
             child.destroy()
         self._pos_tile_buttons.clear()
 
         groups = self._group_pos_by_brand()
         brands = [b for b, _ in groups]
+        self._sync_pos_combo()
         if not brands:
             tk.Label(
                 self.pos_board,
@@ -1056,13 +1922,13 @@ class SingleSwipeApp(tk.Tk):
             ).pack(pady=8)
             return
 
-        # 一行最多 6 个；超过自动换行（品牌已切分）
-        cols = min(6, max(1, len(machines)))
+        # 单行排列；机器多时由横向滚动条承载，不再换成多行。
         mosaic = tk.Frame(self.pos_board, bg=MAC["card"])
-        mosaic.pack(fill="x")
+        mosaic.pack(fill="both", expand=True)
         for idx, pos in enumerate(machines):
-            r, c = divmod(idx, cols)
-            self._build_pos_tile(mosaic, pos, r, c, cols)
+            self._build_pos_tile(mosaic, pos, 0, idx, len(machines))
+        self.pos_board.update_idletasks()
+        self._on_pos_board_configure()
 
     def _build_pos_tile(
         self, parent: tk.Misc, pos: dict[str, Any], row: int, col: int, total_cols: int = 4
@@ -1080,24 +1946,51 @@ class SingleSwipeApp(tk.Tk):
         tail = digits[-4:] if len(digits) >= 4 else ""
         line2 = holder if not tail else f"{holder} · {tail}"
 
-        tile = tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=bd, padx=12, pady=10)
+        today_pos_data = getattr(self, "_today_swipes_cache", {}).get("by_pos_map", {}).get(pos_id)
+        today_count = today_pos_data.get("total_swipes", 0) if today_pos_data else 0
+
+        tile = tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=bd, padx=8, pady=5)
         tile.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
         parent.grid_columnconfigure(col, weight=1, minsize=120, uniform="pos_tile")
 
-        lbl_name = tk.Label(tile, text=name[:14], font=ui_font(10, "bold"), fg=MAC["text"], bg=bg, anchor="w")
-        lbl_name.pack(fill="x")
+        name_row = tk.Frame(tile, bg=bg)
+        name_row.pack(fill="x")
+
+        lbl_name = tk.Label(
+            name_row,
+            text=(("✓ " if selected else "") + name)[:14],
+            font=ui_font(10, "bold"),
+            fg=MAC["accent"] if selected else MAC["text"],
+            bg=bg,
+            anchor="w",
+        )
+        lbl_name.pack(side="left")
+
+        lbl_today = None
+        if today_count > 0:
+            lbl_today = tk.Label(
+                name_row,
+                text=f"今日{today_count}笔",
+                font=ui_font(8, "bold"),
+                fg="#0B7285",
+                bg="#E3FAFC",
+                padx=3,
+                pady=1,
+            )
+            lbl_today.pack(side="right")
+
         lbl_meta = tk.Label(tile, text=line2[:20], font=ui_font(8), fg=MAC["text_secondary"], bg=bg, anchor="w")
-        lbl_meta.pack(fill="x", pady=(2, 0))
-        lbl_acc = tk.Label(tile, text=settle[:18], font=ui_font(8), fg=MAC["text_tertiary"], bg=bg, anchor="w")
+        lbl_meta.pack(fill="x")
+        lbl_acc = tk.Label(tile, text=f"结算: {settle[:14]}", font=ui_font(8), fg=MAC["text_secondary"], bg=bg, anchor="w")
         lbl_acc.pack(fill="x")
-        if selected:
-            mark = tk.Label(tile, text="已选", font=ui_font(8, "bold"), fg=MAC["accent"], bg=bg, anchor="w")
-            mark.pack(fill="x", pady=(4, 0))
 
         def on_click(_e: Any = None, pid: int = pos_id) -> None:
             self._select_pos(pid)
 
-        for w in (tile, lbl_name, lbl_meta, lbl_acc):
+        bind_widgets = [tile, name_row, lbl_name, lbl_meta, lbl_acc]
+        if lbl_today is not None:
+            bind_widgets.append(lbl_today)
+        for w in bind_widgets:
             w.bind("<Button-1>", on_click)
             w.configure(cursor="hand2")
         self._pos_tile_buttons[pos_id] = tile
@@ -1107,7 +2000,6 @@ class SingleSwipeApp(tk.Tk):
             return
         self.selected_pos_id = pos_id
         self.selected_bill_id = None
-        self.checked_bill_ids.clear()
         # 同步品牌芯片到该机品牌
         pos = next((p for p in self.pos_machines if int(p["id"]) == pos_id), None)
         if pos:
@@ -1119,6 +2011,8 @@ class SingleSwipeApp(tk.Tk):
         # 重建磁贴以刷新「已选」标记（机器数少，成本可忽略）
         self._render_pos_board()
         self._persist_prefs()
+        self._update_filter_summary()
+        self._update_step_states()
         self.load_dashboard()
 
     def _highlight_pos_tiles(self) -> None:
@@ -1131,17 +2025,19 @@ class SingleSwipeApp(tk.Tk):
         self._render_pos_board()
 
     def _update_pos_meta(self) -> None:
-        pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
+        pos = next((p for p in self.pos_machines if safe_id_match(p, self.selected_pos_id)), None)
         if not pos:
             self.pos_meta_var.set("点下方磁贴选择当前 POS")
             return
         brand = self._brand_name(pos)
         holder = self._holder_name(pos)
         bank = pos.get("settlement_bank") or pos.get("account") or "-"
-        self.pos_meta_var.set(f"当前 {pos.get('name')}  ·  {brand}  ·  {holder}  ·  {bank}")
+        today_pos_data = getattr(self, "_today_swipes_cache", {}).get("by_pos_map", {}).get(int(pos["id"]))
+        today_str = f"  ·  今日已刷 {today_pos_data['total_swipes']} 笔" if today_pos_data else ""
+        self.pos_meta_var.set(f"当前 {pos.get('name')}  ·  {brand}  ·  {holder}  ·  结算: {bank}{today_str}")
 
     def _selected_pos_label(self) -> str:
-        pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
+        pos = next((p for p in self.pos_machines if safe_id_match(p, self.selected_pos_id)), None)
         if pos:
             return str(pos.get("name") or f"#{self.selected_pos_id}")
         return str(self.selected_pos_id or "")
@@ -1183,9 +2079,9 @@ class SingleSwipeApp(tk.Tk):
         ver = version.get("version") or "?"
         port = version.get("port") or ""
         api_summary = (version.get("summary") or "").strip()
-        status = f"已连接 · {name} v{ver}" + (f" · :{port}" if port else "")
-        if api_summary:
-            status = f"{status} · {api_summary}"
+        self._api_summary = api_summary
+        # 顶栏只保留必要信息，避免 820 宽时把右侧按钮挤出屏幕。
+        status = f"已连接 · {name} v{ver}"
         self.status_var.set(status)
         self._set_status_pill(connected=True)
         logger.info(
@@ -1204,20 +2100,20 @@ class SingleSwipeApp(tk.Tk):
             target_id = self.selected_pos_id
             brand = groups[0][0]
             if target_id is not None:
-                pos = next((p for p in self.pos_machines if int(p["id"]) == int(target_id)), None)
+                pos = next((p for p in self.pos_machines if safe_id_match(p, target_id)), None)
                 if pos:
                     brand = self._brand_name(pos)
             self.brand_filter.set(brand)
         self._render_pos_board()
         target_id = self.selected_pos_id
-        exists = target_id is not None and any(int(p["id"]) == int(target_id) for p in self.pos_machines)
+        exists = target_id is not None and any(safe_id_match(p, target_id) for p in self.pos_machines)
         if exists:
             self._update_pos_meta()
             self.load_dashboard(restore_bill_id=self.selected_bill_id)
             return
         if self.pos_machines:
             first = self._group_pos_by_brand()[0][1][0]
-            self.selected_pos_id = int(first["id"])
+            self.selected_pos_id = int(first["id"]) if first.get("id") is not None else None
             self.brand_filter.set(self._brand_name(first))
             self._update_pos_meta()
             self._render_pos_board()
@@ -1229,7 +2125,8 @@ class SingleSwipeApp(tk.Tk):
 
     def _on_refresh_fail(self, message: str) -> None:
         self._connected = False
-        self.status_var.set(f"未连接 · {message}")
+        brief = message if len(message) <= 60 else message[:60] + "…"
+        self.status_var.set(f"未连接 · {brief}")
         self._set_status_pill(connected=False)
         logger.warning("连接失败展示: %s", message)
         self.pos_machines = []
@@ -1248,15 +2145,48 @@ class SingleSwipeApp(tk.Tk):
         def work() -> None:
             try:
                 data = self.api.request("GET", f"/api/dashboard?pos_id={pos_id}")
-                self.after(0, lambda d=data, b=restore_bill_id: self._on_dashboard(d, b))
             except Exception as exc:
                 msg = str(exc)
                 logger.error("加载看板失败: %s\n%s", msg, traceback.format_exc())
                 self.after(0, lambda m=msg: messagebox.showerror("加载失败", m, parent=self))
+                return
+            # 资金状态/还款状态来自本机直连库；不可用时只降级展示，不阻断单笔消费。
+            funds: dict | None = None
+            repay_types: dict | None = None
+            db_error = ""
+            try:
+                from datetime import date
+                today_str = date.today().strftime("%Y-%m-%d")
+                execute_auto_reset_expired_person_bank_funds(today_str, self.config_data)
+                funds = fetch_all_person_bank_fund_status(self.config_data)
+                repay_types = fetch_repaid_bills_repayment_types(self.config_data)
+            except Exception as exc:
+                db_error = str(exc)
+                funds, repay_types = {}, {}
+                logger.warning("资金/还款状态读取失败（不影响单笔消费）: %s", db_error)
+            self.after(
+                0,
+                lambda d=data, b=restore_bill_id, f=funds, rt=repay_types, e=db_error: self._on_dashboard(
+                    d, b, f, rt, e
+                ),
+            )
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_dashboard(self, data: dict, restore_bill_id: int | None) -> None:
+    def _on_dashboard(
+        self,
+        data: dict,
+        restore_bill_id: int | None,
+        funds: dict | None = None,
+        repay_types: dict | None = None,
+        db_error: str = "",
+    ) -> None:
+        if funds is not None:
+            self.person_bank_funds = funds
+            self.bank_funds = funds
+        self._fund_status_available = not db_error
+        if repay_types is not None:
+            self.bill_repayment_types = repay_types
         cards = list(data.get("cards") or [])
         if not cards:
             for group in data.get("groups") or []:
@@ -1270,14 +2200,10 @@ class SingleSwipeApp(tk.Tk):
             ready,
             {k: stats.get(k) for k in ("ready", "repaid", "swiped", "total") if k in stats} or stats,
         )
-        pos = next((p for p in self.pos_machines if int(p["id"]) == self.selected_pos_id), None)
-        if pos:
-            self.pos_meta_var.set(
-                f"当前：{pos.get('name')} · {self._brand_name(pos)} · {self._holder_name(pos)} · "
-                f"可刷约 {ready}"
-            )
-        else:
-            self.pos_meta_var.set(f"可刷约 {ready}")
+
+        self._update_today_cache()
+        self._render_pos_board()
+        self._update_pos_meta()
 
         if restore_bill_id is not None and any(int(c["bill_id"]) == int(restore_bill_id) for c in self.cards):
             self.selected_bill_id = int(restore_bill_id)
@@ -1286,8 +2212,11 @@ class SingleSwipeApp(tk.Tk):
         ):
             self.selected_bill_id = None
 
+        self._render_quick_tags()
         self._render_results()
         self._update_detail()
+        if db_error and str(self.status_var.get()).startswith("已连接"):
+            self.status_var.set("已连接 · 资金状态离线")
         self.search_entry.focus_set()
 
     # ── search / match ──────────────────────────────────
@@ -1308,153 +2237,34 @@ class SingleSwipeApp(tk.Tk):
 
     def _clear_search(self) -> None:
         self.search_var.set("")
+        self._show_all = False
         self.selected_bill_id = None
+        self._render_quick_tags()
         self._render_results()
         self._update_detail()
         self.search_entry.focus_set()
 
     def _card_idle_ok(self, card: dict[str, Any]) -> bool:
         """该机未消费筛选：从未刷过该 POS，或空闲天数 >= 阈值。"""
-        threshold = self._idle_days_threshold()
-        if threshold is None:
-            return True
-        idle = card.get("pos_idle_days")
-        if idle is None:
-            return True  # 从未在该机消费
-        try:
-            return int(idle) >= threshold
-        except (TypeError, ValueError):
-            return True
+        return card_idle_ok(card, self._idle_days_threshold())
 
     def _format_idle(self, card: dict[str, Any]) -> str:
-        idle = card.get("pos_idle_days")
-        last = card.get("pos_last_swipe_at")
-        if idle is None and not last:
-            return "从未"
-        if idle is None:
-            return "-"
-        days = int(idle)
-        if days >= 60:
-            return f"{days}天(~{days // 30}月)"
-        return f"{days}天"
+        return format_idle(card)
 
     def _card_search_score(self, card: dict[str, Any], query: str) -> int | None:
-        """返回匹配分（越大越靠前）；不匹配返回 None。无查询时返回 0。
-
-        卡号说明：
-        - Bill.CardName 多为产品名（如「大莱白金卡」），不一定含数字
-        - 真实卡号来自 API 的 card_no / card_nos / card_no_last4(s)（CreditCard 表）
-        """
-        q = normalize_query(query)
-        if not q:
-            return 0
-
-        card_name = str(card.get("card_name") or "")
-        bank = str(card.get("bank_name") or "")
-        person = str(card.get("person_name") or "")
-        bill_id = str(card.get("bill_id") or "")
-        company = str(card.get("person_company") or "")
-        best_no = str(card.get("card_no") or "")
-        best_last4 = str(card.get("card_no_last4") or "")
-        all_nos = [str(x) for x in (card.get("card_nos") or []) if x]
-        all_last4s = [str(x) for x in (card.get("card_no_last4s") or []) if x]
-        if best_no and best_no not in all_nos:
-            all_nos.append(best_no)
-        if best_last4 and best_last4 not in all_last4s:
-            all_last4s.append(best_last4)
-
-        name_l = card_name.lower()
-        bank_l = bank.lower()
-        person_l = person.lower()
-        company_l = company.lower()
-        q_digits = digits_only(q)
-        name_digits = digits_only(card_name)
-        bill_digits = digits_only(bill_id)
-
-        score = 0
-        # —— 真实卡号（优先）——
-        if q_digits and len(q_digits) >= 4:
-            for no in all_nos:
-                no_d = digits_only(no)
-                if not no_d:
-                    continue
-                if q_digits == no_d:
-                    score = max(score, 1100)
-                elif no_d.endswith(q_digits):
-                    score = max(score, 1050 if len(q_digits) >= 4 else 900)
-                elif q_digits in no_d and len(q_digits) >= 6:
-                    score = max(score, 980)
-            for last4 in all_last4s:
-                if q_digits == last4 or (len(q_digits) == 4 and q_digits == last4):
-                    score = max(score, 1040)
-                elif last4.endswith(q_digits) and len(q_digits) >= 3:
-                    score = max(score, 900)
-
-        # 卡名 CardName
-        if q == name_l:
-            score = max(score, 1000)
-        elif q_digits and name_digits and name_digits == q_digits:
-            pure = name_digits == card_name.strip() or name_l == q_digits
-            score = max(score, 980 if pure else 860)
-        if name_l.startswith(q) and q:
-            score = max(score, 920)
-        if q_digits and name_digits.startswith(q_digits) and len(q_digits) >= 2:
-            score = max(score, 900 if name_digits == q_digits else 880)
-        if q and q in name_l:
-            score = max(score, 800)
-        if q_digits and len(q_digits) >= 2 and q_digits in name_digits:
-            score = max(score, 780)
-        # BillID
-        if q == bill_id or (q_digits and q_digits == bill_digits and bill_digits):
-            score = max(score, 950)
-        elif bill_id.startswith(q) or (q_digits and bill_digits.endswith(q_digits) and len(q_digits) >= 2):
-            score = max(score, 700)
-        # 银行 / 持卡人
-        if q in bank_l:
-            score = max(score, 500)
-        if q in person_l:
-            score = max(score, 480)
-        if q in company_l:
-            score = max(score, 300)
-        hay = f"{bank_l} {name_l} {person_l} {bill_id} {company_l} {best_last4}"
-        if score == 0 and q in hay:
-            score = 200
-
-        return score if score > 0 else None
+        """返回匹配分（越大越靠前）；不匹配返回 None。无查询时返回 0。"""
+        return card_search_score(card, query)
 
     def _card_group_ok(self, card: dict[str, Any]) -> bool:
-        g_filter = self.bill_group_filter.get()
-        if g_filter == "all":
-            return True
-        try:
-            return int(card.get("bill_group") or 1) == int(g_filter)
-        except (TypeError, ValueError):
-            return g_filter == "1"
+        return card_group_ok(card, self.bill_group_filter.get())
 
     def _matched_cards(self) -> list[dict[str, Any]]:
-        q = self.search_var.get()
-        scored: list[tuple[int, dict[str, Any]]] = []
-        for card in self.cards:
-            if not self._card_idle_ok(card):
-                continue
-            if not self._card_group_ok(card):
-                continue
-            score = self._card_search_score(card, q)
-            if score is None:
-                continue
-            scored.append((score, card))
-        scored.sort(
-            key=lambda item: (
-                -item[0],
-                int(item[1].get("bill_group") or 1),
-                # 空闲筛选时：越久未刷越靠前
-                -(item[1].get("pos_idle_days") if item[1].get("pos_idle_days") is not None else 10**9),
-                str(item[1].get("bank_name") or ""),
-                str(item[1].get("card_name") or ""),
-                int(item[1].get("bill_id") or 0),
-            )
+        return filter_and_sort_cards(
+            self.cards,
+            self.search_var.get(),
+            self._idle_days_threshold(),
+            self.bill_group_filter.get(),
         )
-        return [c for _, c in scored]
 
     def _group_key_for_card(self, card: dict[str, Any]) -> tuple[str, str]:
         """返回 (group_id, group_label)。"""
@@ -1484,20 +2294,17 @@ class SingleSwipeApp(tk.Tk):
         query = (self.search_var.get() or "").strip()
         idle_on = self._is_idle_filter_on()
         threshold = self._idle_days_threshold()
+        show_all = getattr(self, "_show_all", False)
         matched = self._matched_cards()
 
-        # 无空闲筛选时：无关键字不刷全表，防误点
-        if not idle_on and not query:
+        # 无空闲筛选、无关键字、未开启「全部显示」时：不刷全表，防误点
+        if not idle_on and not query and not show_all:
             self._set_result_title("步骤 2：输入尾号 / 卡名，或选「该机未消费」")
             self.summary_var.set(f"库内 {len(self.cards)} 张")
             self.selected_bill_id = None
             self._update_detail()
             self._update_submit_state()
             return
-
-        # 勾选集只保留仍可见的
-        visible_ids = {int(c["bill_id"]) for c in matched}
-        self.checked_bill_ids = {i for i in self.checked_bill_ids if i in visible_ids}
 
         # 分组展示（对齐 Web bill_group / 银行 / 持卡人）
         groups: dict[str, list[dict[str, Any]]] = {}
@@ -1520,7 +2327,7 @@ class SingleSwipeApp(tk.Tk):
                     "",
                     "end",
                     text=f"{group_labels[gid]}  ({len(cards_in_g)})",
-                    values=("", "", "", "", "", "", ""),
+                    values=("", "", "", "", "", "", "", ""),
                     tags=("group",),
                     open=True,
                 )
@@ -1534,22 +2341,89 @@ class SingleSwipeApp(tk.Tk):
                         last4 = last4s[0]
                     elif len(last4s) > 1:
                         last4 = f"{last4s[0]}…"
-                checked = "☑" if bill_id in self.checked_bill_ids else "☐"
+
+                c_no = str(card.get("card_no") or "").strip()
+                all_nos = card.get("card_nos") or []
+                if not c_no and all_nos:
+                    c_no = str(all_nos[0])
+                if ">" in c_no:
+                    c_no = c_no.split(">")[-1].strip()
+                if c_no:
+                    if c_no.isdigit():
+                        card_no_display = " ".join([c_no[i:i+4] for i in range(0, len(c_no), 4)])
+                    else:
+                        card_no_display = c_no
+                    if len(all_nos) > 1:
+                        card_no_display += "…"
+                else:
+                    card_no_display = "-"
+
                 gtag = f"G{int(card.get('bill_group') or 1)}"
+                p_name = str(card.get("person_name") or "").strip()
+                b_name = str(card.get("bank_name") or "").strip()
+                p_fund = self._get_person_bank_fund_status(p_name, b_name)
+
+                # 还款日期格式化
+                repay_label = str(card.get("repayment_date_label") or "").strip()
+                repay_full = str(card.get("repayment_date") or "").strip()
+                days_left = card.get("repayment_days_left")
+                if not repay_label and repay_full:
+                    parts = repay_full.split("-")
+                    if len(parts) >= 3:
+                        repay_label = f"{parts[1]}-{parts[2]}"
+                    else:
+                        repay_label = repay_full
+
+                if repay_label:
+                    if days_left is not None:
+                        if days_left == 0:
+                            repay_display = f"{repay_label} (今日)"
+                        elif days_left > 0:
+                            repay_display = f"{repay_label} (剩{days_left}天)"
+                        else:
+                            repay_display = f"{repay_label} (逾{abs(days_left)}天)"
+                    else:
+                        repay_display = repay_label
+                else:
+                    repay_display = "-"
+
+                repay_kind = self.bill_repayment_types.get(bill_id, "full")
+                if status == "repaid":
+                    base_status = "已还(最低)" if repay_kind == "minimum" else "已还"
+                else:
+                    base_status = STATUS_LABELS.get(status, status)
+
+                if p_fund == "no_money":
+                    bank_display = b_name
+                    status_display = f"🔴 没钱 · {base_status}"
+                    row_tags = (status, "no_money")
+                elif p_fund == "under_2k":
+                    bank_display = b_name
+                    status_display = f"🟡 低于2K · {base_status}"
+                    row_tags = (status, "under_2k")
+                else:
+                    bank_display = b_name
+                    status_display = base_status
+                    if status == "repaid" and repay_kind == "minimum":
+                        row_tags = (status, "repaid_minimum")
+                    else:
+                        row_tags = (status,)
+
                 iid = self.tree.insert(
                     parent,
                     "end",
                     text=gtag if self.card_group_by.get() == "none" else "",
                     values=(
-                        checked,
-                        card.get("bank_name") or "",
+                        bank_display,
                         card.get("card_name") or f"#{bill_id}",
+                        card_no_display,
                         last4 or "-",
-                        self._format_idle(card),
                         card.get("person_name") or "",
-                        STATUS_LABELS.get(status, status),
+                        repay_display,
+                        self._format_idle(card),
+                        status_display,
                     ),
-                    tags=(status,),
+                    tags=row_tags,
                 )
                 self._tree_iids[iid] = bill_id
 
@@ -1557,16 +2431,18 @@ class SingleSwipeApp(tk.Tk):
         g_txt = f" G{g_label}" if g_label != "all" else ""
         if idle_on:
             self._set_result_title(f"未消费≥{threshold}天{g_txt} · {len(matched)} 张")
-            self.summary_var.set(f"已勾选 {len(self.checked_bill_ids)}")
+            self.summary_var.set(f"共 {len(matched)} 张")
+        elif show_all:
+            self._set_result_title(f"全部卡片{g_txt} · {len(matched)} 张")
+            self.summary_var.set(f"共 {len(matched)} 张")
         else:
             self._set_result_title(f"检索结果{g_txt} · {len(matched)} 张")
-            self.summary_var.set(f"已勾选 {len(self.checked_bill_ids)}")
+            self.summary_var.set(f"共 {len(matched)} 张")
         logger.debug(
-            "检索 q=%r idle=%s matched=%s checked=%s cards=%s",
+            "检索 q=%r idle=%s matched=%s cards=%s",
             query,
             threshold,
             len(matched),
-            len(self.checked_bill_ids),
             len(self.cards),
         )
 
@@ -1596,92 +2472,15 @@ class SingleSwipeApp(tk.Tk):
         iid = sel[0]
         bill_id = self._tree_iids.get(iid)
         if bill_id is None:
-            # 点到分组节点：可选中该组全部叶子用于批量
+            # 点到分组节点：不改变当前选中卡
             return
         self.selected_bill_id = bill_id
         self._update_detail()
         self._update_submit_state()
-
-    def _toggle_check(self, iid: str) -> None:
-        # 分组节点：切换组内全部
-        if iid not in self._tree_iids:
-            children = self.tree.get_children(iid)
-            leaf_ids = [self._tree_iids[c] for c in children if c in self._tree_iids]
-            if not leaf_ids:
-                return
-            all_on = all(b in self.checked_bill_ids for b in leaf_ids)
-            if all_on:
-                for b in leaf_ids:
-                    self.checked_bill_ids.discard(b)
-            else:
-                for b in leaf_ids:
-                    if len(self.checked_bill_ids) >= self.batch_limit:
-                        break
-                    self.checked_bill_ids.add(b)
-            self._render_results()
-            return
-        bill_id = self._tree_iids.get(iid)
-        if bill_id is None:
-            return
-        if bill_id in self.checked_bill_ids:
-            self.checked_bill_ids.discard(bill_id)
-        else:
-            if len(self.checked_bill_ids) >= self.batch_limit:
-                messagebox.showwarning("提示", f"单批最多勾选 {self.batch_limit} 张", parent=self)
-                return
-            self.checked_bill_ids.add(bill_id)
-        vals = list(self.tree.item(iid, "values"))
-        if vals:
-            vals[0] = "☑" if bill_id in self.checked_bill_ids else "☐"
-            self.tree.item(iid, values=vals)
-        self.tree.selection_set(iid)
-        self.tree.focus(iid)
-        self.selected_bill_id = bill_id
-        self._update_detail()
-        self._update_submit_state()
-        n = len(self.checked_bill_ids)
-        self.summary_var.set(f"已勾选 {n} 张 · 上限 {self.batch_limit}")
-
-    def _on_tree_click(self, event: tk.Event) -> str | None:
-        row = self.tree.identify_row(event.y)
-        col = self.tree.identify_column(event.x)
-        if not row:
-            return None
-        # tree 列 #0=分组, #1=选 ...
-        if col in ("#1",):
-            self._toggle_check(row)
-            return "break"
-        # 点分组标题的「选」也可：点 group 行任意处 shift 不处理
-        if row not in self._tree_iids and col == "#0":
-            return None
-        return None
 
     def _on_tree_double(self, _event: tk.Event) -> str | None:
-        if self._is_idle_filter_on() and self.checked_bill_ids:
-            self.submit_batch()
-        else:
-            self.submit_swipe()
+        self.submit_swipe()
         return "break"
-
-    def _on_tree_space(self, _event: tk.Event) -> str | None:
-        focus = self.tree.focus() or (self.tree.selection()[0] if self.tree.selection() else "")
-        if focus:
-            self._toggle_check(focus)
-        return "break"
-
-    def _select_all_visible(self) -> None:
-        visible = self._matched_cards()
-        if not self._is_idle_filter_on() and not (self.search_var.get() or "").strip():
-            messagebox.showinfo("提示", "请先检索或开启「该机未消费」筛选", parent=self)
-            return
-        ids = [int(c["bill_id"]) for c in visible][: self.batch_limit]
-        self.checked_bill_ids = set(ids)
-        self._render_results()
-        logger.info("全选当前 %s 张", len(self.checked_bill_ids))
-
-    def _clear_checks(self) -> None:
-        self.checked_bill_ids.clear()
-        self._render_results()
 
     def _selected_card(self) -> dict[str, Any] | None:
         if self.selected_bill_id is None:
@@ -1703,6 +2502,57 @@ class SingleSwipeApp(tk.Tk):
         except tk.TclError:
             pass
 
+    def _on_detail_resize(self, event: tk.Event) -> None:
+        """详情区高度变化时重新裁行，避免出现被截断的半行。"""
+        height = int(event.height)
+        if height == getattr(self, "_detail_height", -1):
+            return
+        self._detail_height = height
+        self._fit_detail_text()
+
+    def _set_detail_lines(self, lines: list[str]) -> None:
+        """保存完整详情文本，并按当前可用高度渲染。"""
+        self._detail_lines_full = list(lines)
+        self._fit_detail_text()
+
+    def _fit_detail_text(self) -> None:
+        """按详情区高度裁剪行数，超出时以「…」收尾，而不是截出半行。"""
+        lines = getattr(self, "_detail_lines_full", None)
+        label = getattr(self, "detail_label", None)
+        if not lines or label is None:
+            return
+        try:
+            font = tkfont.Font(font=label.cget("font"))
+            line_h = max(1, int(font.metrics("linespace")))
+            avail = int(self.detail_container.winfo_height())
+            wrap = int(float(label.cget("wraplength") or 0)) or 10 ** 6
+        except (tk.TclError, ValueError):
+            self.detail_var.set("\n".join(lines))
+            return
+        if avail <= 1:
+            # 尚未完成布局，先放全文；<Configure> 触发后会再次校正。
+            self.detail_var.set("\n".join(lines))
+            return
+        max_rows = max(1, (avail - 2) // line_h)
+        shown: list[str] = []
+        used = 0
+        for text in lines:
+            rows = max(1, -(-font.measure(text) // wrap))
+            if used + rows > max_rows:
+                break
+            shown.append(text)
+            used += rows
+        if len(shown) < len(lines):
+            if used + 1 <= max_rows:
+                shown.append("…（窗口加高可显示更多）")
+            else:
+                # 放不下提示行时，退掉末尾行，用「…」独占最后一行。
+                while shown and used + 1 > max_rows:
+                    used -= max(1, -(-font.measure(shown[-1]) // wrap))
+                    shown.pop()
+                shown.append("…")
+        self.detail_var.set("\n".join(shown))
+
     def _update_detail(self) -> None:
         card = self._selected_card()
         if not card:
@@ -1718,13 +2568,17 @@ class SingleSwipeApp(tk.Tk):
                                 c.configure(bg=MAC["accent_soft"])
                 except tk.TclError:
                     pass
-            self.detail_var.set(
-                "操作提示\n"
-                "· 输入尾号 / 卡名即时检索\n"
-                "· 或用「该机未消费」筛出久未刷的卡\n"
-                "· 点选一行后点「确认记消费」\n"
-                "· 空格勾选多张可批量"
+            self._set_detail_lines(
+                [
+                    "操作提示",
+                    "· 输入尾号 / 卡名即时检索",
+                    "· 或用「该机未消费」筛出久未刷的卡",
+                    "· 点选一行后点「确认记消费」",
+                    "· 回车提交 · Esc 清除",
+                ]
             )
+            self.compact_summary_var.set("未选卡\n输入尾号 / 卡名后选择")
+            self._apply_confirm_focus(False)
             return
         status = card.get("status") or "ready"
         last4s = card.get("card_no_last4s") or []
@@ -1732,18 +2586,35 @@ class SingleSwipeApp(tk.Tk):
         bank = str(card.get("bank_name") or "-")
         cname = str(card.get("card_name") or f"#{card.get('bill_id')}")
         person = str(card.get("person_name") or "-")
-        if hasattr(self, "preview_title"):
-            self.preview_title.configure(text=f"{bank}  ·  {cname}")
-            self.preview_sub.configure(
-                text=f"尾号 {last4_text}  ·  {person}  ·  {STATUS_LABELS.get(status, status)}"
-            )
-            # 状态色：可刷绿底，已还橙底，已刷灰底
+        p_fund = self._get_person_bank_fund_status(person, bank)
+        p_fund_short = "有钱"
+        if p_fund == "no_money":
+            p_fund_short = "🔴 没钱"
+            sub_fund = "  ·  🔴没钱"
+            pbg = "#FFEBEA"
+        elif p_fund == "under_2k":
+            p_fund_short = "🟡 低于2K"
+            sub_fund = "  ·  🟡低于2K"
+            pbg = "#FFF9E6"
+        elif p_fund == "unknown":
+            p_fund_short = "⚪ 离线"
+            sub_fund = "  ·  ⚪资金离线"
+            pbg = MAC["fill"]
+        else:
+            p_fund_short = "🟢 有钱"
+            sub_fund = ""
             if status == "ready":
                 pbg = MAC["success_soft"]
             elif status == "repaid":
                 pbg = MAC["warning_soft"]
             else:
                 pbg = MAC["fill"]
+
+        if hasattr(self, "preview_title"):
+            self.preview_title.configure(text=f"{bank}  ·  {cname}")
+            self.preview_sub.configure(
+                text=f"尾号 {last4_text}  ·  {person}  ·  {STATUS_LABELS.get(status, status)}{sub_fund}"
+            )
             try:
                 self.preview_shell.configure(bg=pbg)
                 for w in self.preview_shell.winfo_children():
@@ -1753,37 +2624,96 @@ class SingleSwipeApp(tk.Tk):
                             c.configure(bg=pbg)
             except tk.TclError:
                 pass
-        lines = [
-            f"卡号  {card.get('card_no_masked') or '-'}",
-            f"BillID  {card.get('bill_id')}",
-            f"该机空闲  {self._format_idle(card)}",
-            f"该机上次  {card.get('pos_last_swipe_at') or '从未'}",
-            f"账单日  {card.get('bill_day') or '-'}",
-            f"周期  {card.get('bill_cycle_label') or '-'}",
-            f"还款  {card.get('repayment_left_label') or card.get('repayment_date_label') or '-'}",
-        ]
+        lines = []
+        if len(last4s) > 1:
+            lines.append(f"合并账单  共 {len(last4s)} 张卡")
+            lines.append(f"主卡卡号  {card.get('card_no_masked') or '-'}")
+            lines.append(f"全部尾号  {', '.join(last4s)}")
+        else:
+            lines.append(f"卡号  {card.get('card_no_masked') or '-'}")
+        # 顺序按现场关注度排：窗口较矮时被裁掉的是次要信息。
+        lines.append(f"{person} · {bank} ({p_fund_short})")
+        lines.append(f"本期还款日  {card.get('repayment_date') or '-'} ({card.get('repayment_left_label') or '-'})")
         if card.get("advice"):
             lines.append(f"建议  {card.get('advice')}")
-        if self.checked_bill_ids:
-            lines.append("")
-            lines.append(f"已勾选  {len(self.checked_bill_ids)} 张")
+        lines.append(f"该机空闲  {self._format_idle(card)}")
+        lines.append(f"账单日 / 周期  每月 {card.get('bill_day') or '-'} 日 ({card.get('bill_cycle_label') or '-'})")
+        lines.append(f"该机上次  {card.get('pos_last_swipe_at') or '从未'}")
         if self.selected_pos_id is not None:
             lines.append(f"目标 POS  {self._selected_pos_label()}")
-        self.detail_var.set("\n".join(lines))
+        lines.append(f"BillID  {card.get('bill_id')}")
+        self._set_detail_lines(lines)
+        self.compact_summary_var.set(
+            f"{cname}\n尾号 {last4_text} · {person}\n{bank}\n"
+            f"{STATUS_LABELS.get(status, status)} · {p_fund_short}"
+        )
+        self._apply_confirm_focus(True)
+
+    def _apply_confirm_focus(self, active: bool) -> None:
+        """选卡后高亮确认区域（不抢输入焦点，避免破坏连续录入）。"""
+        self._update_step_states()
+        panel = getattr(self, "action_panel", None)
+        if panel is None:
+            return
+        try:
+            panel.configure(highlightbackground=MAC["accent"] if active else MAC["border"])
+        except tk.TclError:
+            pass
 
     def _update_submit_state(self) -> None:
         if self.busy:
             self.submit_btn.configure(state="disabled")
-            self.batch_btn.configure(state="disabled")
+            if hasattr(self, "repay_btn"):
+                self.repay_btn.configure(state="disabled")
+            if hasattr(self, "rebind_btn"):
+                self.rebind_btn.configure(state="disabled")
+            if hasattr(self, "rename_btn"):
+                self.rename_btn.configure(state="disabled")
+            if hasattr(self, "delete_btn"):
+                self.delete_btn.configure(state="disabled")
+            if hasattr(self, "bank_fund_btn"):
+                self.bank_fund_btn.configure(state="disabled")
             return
         single_ok = self._connected and self.selected_pos_id is not None and self._selected_card() is not None
-        batch_ok = self._connected and self.selected_pos_id is not None and len(self.checked_bill_ids) > 0
         self.submit_btn.configure(state="normal" if single_ok else "disabled")
-        self.batch_btn.configure(state="normal" if batch_ok else "disabled")
+        if hasattr(self, "repay_btn"):
+            self.repay_btn.configure(
+                state="normal" if self._connected and self._selected_card() is not None else "disabled",
+                text="💳 账单还款",
+            )
+        if hasattr(self, "rebind_btn"):
+            self.rebind_btn.configure(state="normal" if self._selected_card() is not None else "disabled")
+        if hasattr(self, "rename_btn"):
+            card = self._selected_card()
+            can_rename = bool(card and card.get("credit_card_id"))
+            self.rename_btn.configure(state="normal" if can_rename else "disabled")
+        if hasattr(self, "delete_btn"):
+            if self._selected_card() is not None:
+                self.delete_btn.configure(state="normal", text="🗑️ 删除账单")
+            else:
+                self.delete_btn.configure(state="disabled", text="🗑️ 删除账单")
+        btn = getattr(self, "fund_status_btn", None) or getattr(self, "bank_fund_btn", None)
+        if btn is not None:
+            card = self._selected_card()
+            if card:
+                p_name = str(card.get("person_name") or "").strip()
+                b_name = str(card.get("bank_name") or "").strip()
+                p_fund = self._get_person_bank_fund_status(p_name, b_name)
+                if p_fund == "unknown":
+                    btn.configure(state="disabled", text="⚪ 资金状态：离线")
+                else:
+                    if p_fund == "no_money":
+                        btn_txt = "🔴 资金状态：没钱"
+                    elif p_fund == "under_2k":
+                        btn_txt = "🟡 资金状态：低于2K"
+                    else:
+                        btn_txt = "🟢 资金状态：有钱"
+                    btn.configure(state="normal", text=btn_txt)
+            else:
+                btn.configure(state="disabled", text="💰 资金状态")
 
     def _clear_selection(self) -> None:
         self.selected_bill_id = None
-        self.checked_bill_ids.clear()
         self.tree.selection_remove(self.tree.selection())
         self._render_results()
         self._update_detail()
@@ -1791,24 +2721,23 @@ class SingleSwipeApp(tk.Tk):
         self.search_entry.focus_set()
 
     # ── keyboard ────────────────────────────────────────
-    def _on_ctrl_a(self, _event: tk.Event) -> str | None:
-        self._select_all_visible()
-        return "break"
-
     def _on_enter(self, _event: tk.Event) -> str | None:
         focus = self.focus_get()
         if focus is self.api_entry:
             self.refresh_all()
             return "break"
-        if self.checked_bill_ids and (self._is_idle_filter_on() or focus is not self.search_entry):
-            # 有勾选时优先批量（空闲模式或非搜索框焦点）
-            if focus is not self.search_entry or self._is_idle_filter_on():
-                if focus is not self.search_entry:
-                    self.submit_batch()
-                    return "break"
         if focus is self.search_entry:
             query = (self.search_var.get() or "").strip()
-            matched = self._matched_cards() if (query or self._is_idle_filter_on()) else []
+            active_filter = bool(query) or self._is_idle_filter_on() or getattr(self, "_show_all", False)
+            matched = self._matched_cards() if active_filter else []
+            # 防误刷：输入新条件后，未等防抖渲染就回车，旧选中卡可能已不在结果里。
+            # 先让选中项与当前可见结果对齐，再决定是否提交。
+            if matched:
+                visible_ids = {int(c["bill_id"]) for c in matched}
+                if self.selected_bill_id is not None and self.selected_bill_id not in visible_ids:
+                    self.selected_bill_id = None
+            elif query:
+                self.selected_bill_id = None
             if len(matched) == 1 and not self._is_idle_filter_on():
                 self.selected_bill_id = int(matched[0]["bill_id"])
                 self._render_results()
@@ -1819,16 +2748,10 @@ class SingleSwipeApp(tk.Tk):
                 self._render_results()
                 self._update_detail()
                 return "break"
-            if self.checked_bill_ids:
-                self.submit_batch()
-                return "break"
             if self._selected_card() is not None:
                 self.submit_swipe()
                 return "break"
             self._apply_search_now()
-            return "break"
-        if self.checked_bill_ids:
-            self.submit_batch()
             return "break"
         if self._selected_card() is not None:
             self.submit_swipe()
@@ -1836,9 +2759,6 @@ class SingleSwipeApp(tk.Tk):
         return None
 
     def _on_escape(self, _event: tk.Event) -> str | None:
-        if self.checked_bill_ids:
-            self._clear_checks()
-            return "break"
         if self.search_var.get():
             self._clear_search()
             return "break"
@@ -1861,10 +2781,25 @@ class SingleSwipeApp(tk.Tk):
 
         bill_id = int(card["bill_id"])
         pos_id = int(self.selected_pos_id)
+        now = time.monotonic()
+        if self._last_submit == (bill_id, pos_id) and now - self._last_submit_at < 4.0:
+            messagebox.showwarning(
+                "重复提交已拦截",
+                "这张卡刚刚在同一个 POS 提交过。\n\n"
+                "请先点「刷新」核对当天流水，确认未记账后再提交；\n"
+                "如确需再记一笔，请等待 4 秒后重试。",
+                parent=self,
+            )
+            return
+        self._last_submit = (bill_id, pos_id)
+        self._last_submit_at = now
+        request_id = self._pending_request_ids.get((bill_id, pos_id)) or new_request_id()
+        self._pending_request_ids[(bill_id, pos_id)] = request_id
         logger.info(
-            "提交记消费 bill_id=%s pos_id=%s card=%s bank=%s person=%s status=%s",
+            "提交记消费 bill_id=%s pos_id=%s request_id=%s card=%s bank=%s person=%s status=%s",
             bill_id,
             pos_id,
+            request_id,
             card.get("card_name"),
             card.get("bank_name"),
             card.get("person_name"),
@@ -1878,13 +2813,20 @@ class SingleSwipeApp(tk.Tk):
                 result = self.api.request(
                     "POST",
                     "/api/swipes",
-                    {"bill_id": bill_id, "pos_id": pos_id},
+                    {"bill_id": bill_id, "pos_id": pos_id, "request_id": request_id},
                 )
-                self.after(0, lambda r=result, c=card: self._on_submit_ok(r, c))
+                self.after(0, lambda r=result, c=card, rid=request_id: self._on_submit_ok(r, c, rid))
             except Exception as exc:
                 msg = str(exc)
-                logger.error("提交失败: %s\n%s", msg, traceback.format_exc())
-                self.after(0, lambda m=msg: self._on_submit_fail(m))
+                logger.error(
+                    "提交失败 bill_id=%s pos_id=%s request_id=%s: %s\n%s",
+                    bill_id,
+                    pos_id,
+                    request_id,
+                    msg,
+                    traceback.format_exc(),
+                )
+                self.after(0, lambda m=msg, rid=request_id: self._on_submit_fail(m, rid))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1907,11 +2849,26 @@ class SingleSwipeApp(tk.Tk):
         elif status == "swiped":
             lines.append("⚠ 本周期该 POS 已对该卡记过消费，确认再记一笔？")
             lines.append("")
+
+        p_name = str(card.get("person_name") or "-")
+        b_name = str(card.get("bank_name") or "-")
+        p_fund = self._get_person_bank_fund_status(p_name, b_name)
+        if p_fund == "no_money":
+            lines.append(f"⚠【资金警告】持卡人「{p_name}」在「{b_name}」当前标记为【🔴 没钱】！")
+            lines.append("该银行额度可能已用完，确认仍要继续记消费？")
+            lines.append("")
+        elif p_fund == "under_2k":
+            lines.append(f"ℹ【资金提示】持卡人「{p_name}」在「{b_name}」当前标记为【🟡 低于2K】（额度紧张）。")
+            lines.append("")
+        elif p_fund == "unknown":
+            lines.append("ℹ 资金状态离线（数据库不可用），本次确认未校验额度标记。")
+            lines.append("")
+
         lines.append("金额为 0（与看板一致，仅记消费关系）。")
         lines.append("确认后立即写入，本程序不提供一键撤销。")
 
         title = "确认记消费"
-        if status in ("repaid", "swiped"):
+        if status in ("repaid", "swiped") or p_fund == "no_money":
             title = "确认记消费（需特别确认）"
         ok = messagebox.askokcancel(title, "\n".join(lines), parent=self, default=messagebox.CANCEL)
         logger.info(
@@ -1923,21 +2880,32 @@ class SingleSwipeApp(tk.Tk):
         )
         return ok
 
-    def _on_submit_ok(self, result: dict, card: dict[str, Any]) -> None:
+    def _on_submit_ok(self, result: dict, card: dict[str, Any], request_id: str = "") -> None:
         self._set_busy(False)
+        # 成功后清除待定 request_id：同一卡下一周期再记时必须是新请求。
+        for key, rid in list(self._pending_request_ids.items()):
+            if rid == request_id:
+                self._pending_request_ids.pop(key, None)
         swipe_id = result.get("id") or result.get("swipe_id") or "-"
         when = result.get("swipe_date") or "-"
+        replay = bool(result.get("idempotent_replay"))
         logger.info(
-            "记消费成功 bill_id=%s swipe_id=%s when=%s result=%s",
+            "记消费成功 bill_id=%s swipe_id=%s when=%s request_id=%s replay=%s result=%s",
             card.get("bill_id"),
             swipe_id,
             when,
+            request_id,
+            replay,
             result,
         )
         messagebox.showinfo(
-            "成功",
-            "已记 1 笔消费\n\n"
-            f"银行：{card.get('bank_name') or '-'}\n"
+            "已存在（未重复记账）" if replay else "成功",
+            (
+                "服务端已存在同一 request_id，未重复写入。\n\n"
+                if replay
+                else "已记 1 笔消费\n\n"
+            )
+            + f"银行：{card.get('bank_name') or '-'}\n"
             f"卡名：{card.get('card_name') or '-'}\n"
             f"持卡人：{card.get('person_name') or '-'}\n"
             f"SwipeID：{swipe_id}\n"
@@ -1949,125 +2917,351 @@ class SingleSwipeApp(tk.Tk):
         if not self._is_idle_filter_on():
             self.search_var.set("")
         self.selected_bill_id = None
-        self.checked_bill_ids.discard(int(card["bill_id"]))
         self.load_dashboard(restore_bill_id=None)
         self.search_entry.focus_set()
 
-    def _on_submit_fail(self, message: str) -> None:
+    def _on_submit_fail(self, message: str, request_id: str = "") -> None:
         self._set_busy(False)
-        self.status_var.set("提交失败")
+        if "结果未知" in message or "请求超时" in message or "连接中断" in message:
+            self.status_var.set("结果未知 · 请刷新核对")
+            if request_id:
+                message += f"\n\n对账用 request_id：{request_id}"
+        else:
+            self.status_var.set("提交失败")
         logger.error("提交失败展示: %s", message)
         messagebox.showerror("提交失败", message, parent=self)
 
-    # ── batch submit ────────────────────────────────────
-    def _checked_cards(self) -> list[dict[str, Any]]:
-        by_id = {int(c["bill_id"]): c for c in self.cards}
-        return [by_id[i] for i in self.checked_bill_ids if i in by_id]
+    def _update_today_cache(self) -> None:
+        """根据当前卡片与 POS 列表更新当天刷卡数据缓存及顶栏统计。"""
+        raw_swipes = get_today_swipes(self.cards, self.pos_machines)
+        self._today_swipes_cache = aggregate_today_swipes(raw_swipes)
+        by_pos_map = {p["pos_id"]: p for p in self._today_swipes_cache.get("by_pos", [])}
+        self._today_swipes_cache["by_pos_map"] = by_pos_map
+        stats = self._today_swipes_cache.get("stats", {})
+        pos_count = stats.get("pos_count", 0)
+        total_swipes = stats.get("total_swipes", 0)
+        self.today_stats_var.set(f"当天刷卡: {pos_count}台机 · {total_swipes}笔")
+        if self._today_dialog is not None and self._today_dialog.winfo_exists():
+            self._today_dialog.refresh_data()
 
-    def submit_batch(self) -> None:
+    # ── repayment ───────────────────────────────────────
+    def submit_repayment(self, target_cards: list[dict[str, Any]] | None = None) -> None:
         if self.busy:
             return
-        if self.selected_pos_id is None:
-            messagebox.showwarning("提示", "请先选择 POS", parent=self)
-            return
-        selected = self._checked_cards()
-        if not selected:
-            messagebox.showwarning("提示", "请先勾选要记消费的卡（点「选」列或空格）", parent=self)
-            return
-        if len(selected) > self.batch_limit:
-            messagebox.showwarning("提示", f"单批最多 {self.batch_limit} 张", parent=self)
-            return
-        if not self._confirm_batch_dialog(selected):
+        card = target_cards[0] if target_cards else self._selected_card()
+        if not card:
+            messagebox.showwarning("提示", "请先检索并选中银行卡", parent=self)
             return
 
-        bill_ids = [int(c["bill_id"]) for c in selected]
-        pos_id = int(self.selected_pos_id)
-        logger.info("批量记消费 pos_id=%s count=%s bill_ids=%s", pos_id, len(bill_ids), bill_ids)
+        dlg = RepaymentConfirmDialog(self, [card], self.person_bank_funds)
+        self.wait_window(dlg)
+        if not dlg.result:
+            return
+
+        repay_type = dlg.result.get("repayment_type", "full")
+        bill_id = int(card["bill_id"])
+        logger.info("提交账单还款 bill_id=%s type=%s", bill_id, repay_type)
         self._set_busy(True)
-        self.status_var.set(f"批量提交中… {len(bill_ids)} 张")
+        type_desc = "全额" if repay_type == "full" else "最低"
+        self.status_var.set(f"还款提交中… ({type_desc})")
 
         def work() -> None:
             try:
-                result = self.api.request(
-                    "POST",
-                    "/api/swipes/batch",
-                    {
-                        "pos_id": pos_id,
-                        "bill_ids": bill_ids,
-                        "allow_repaid": True,
-                        "allow_repeat": True,
-                    },
-                )
-                self.after(0, lambda r=result: self._on_batch_ok(r))
+                self.api.request("POST", "/api/repayments", {"bill_id": bill_id})
             except Exception as exc:
                 msg = str(exc)
-                logger.error("批量提交失败: %s\n%s", msg, traceback.format_exc())
-                self.after(0, lambda m=msg: self._on_submit_fail(m))
+                logger.error("账单 bill_id=%s 还款失败: %s\n%s", bill_id, msg, traceback.format_exc())
+                self.after(0, lambda m=msg: self._on_repayment_fail(m))
+                return
+            # 还款已写入 API；本地还款类型记录失败不应回滚为“还款失败”。
+            try:
+                record_repayment_type(bill_id, repay_type, self.config_data)
+            except Exception as exc:
+                logger.warning("还款类型本地记录失败 bill_id=%s: %s", bill_id, exc)
+            self.after(0, lambda: self._on_repayment_ok(card, repay_type))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _confirm_batch_dialog(self, selected: list[dict[str, Any]]) -> bool:
-        pos_label = self._selected_pos_label()
-        special = [c for c in selected if c.get("status") in ("repaid", "swiped")]
-        lines = [
-            f"将使用 POS「{pos_label}」批量记 {len(selected)} 笔消费。",
-            "",
-        ]
-        if special:
-            lines.append(f"【需特别确认】已还/已刷 {len(special)} 张：")
-            for c in special[:12]:
-                tag = STATUS_LABELS.get(c.get("status") or "", c.get("status"))
-                lines.append(
-                    f"· [{tag}] {c.get('bank_name')} · {c.get('person_name')} · "
-                    f"{c.get('card_name') or c.get('bill_id')} · 空闲{self._format_idle(c)}"
-                )
-            if len(special) > 12:
-                lines.append(f"· …另有 {len(special) - 12} 张")
-            lines.append("")
-        lines.append("【清单预览】")
-        for c in selected[:15]:
-            lines.append(
-                f"· {c.get('bank_name')} · {c.get('card_name') or c.get('bill_id')} · "
-                f"尾号{c.get('card_no_last4') or '-'} · 空闲{self._format_idle(c)}"
-            )
-        if len(selected) > 15:
-            lines.append(f"· …另有 {len(selected) - 15} 张")
-        lines.append("")
-        lines.append("金额均为 0。确认后立即写入，不支持一键撤销。")
-        ok = messagebox.askokcancel(
-            f"确认批量记消费（{len(selected)} 笔）",
-            "\n".join(lines),
-            parent=self,
-            default=messagebox.CANCEL,
-        )
-        logger.info("批量确认 ok=%s n=%s special=%s", ok, len(selected), len(special))
-        return ok
-
-    def _on_batch_ok(self, result: dict) -> None:
+    def _on_repayment_ok(self, card: dict[str, Any], repayment_type: str = "full") -> None:
         self._set_busy(False)
-        summary = result.get("summary") or {}
-        ok_n = int(summary.get("ok") or len(result.get("succeeded") or []))
-        fail_n = int(summary.get("fail") or len(result.get("failed") or []))
-        failed = result.get("failed") or []
-        lines = [f"成功 {ok_n} 笔 · 失败 {fail_n} 笔", ""]
-        for item in failed[:20]:
-            lines.append(f"· BillID {item.get('bill_id')}: {item.get('message') or item.get('code')}")
-        if len(failed) > 20:
-            lines.append(f"· …另有 {len(failed) - 20} 条失败")
-        logger.info("批量完成 ok=%s fail=%s result=%s", ok_n, fail_n, result)
-        messagebox.showinfo("批量结果", "\n".join(lines), parent=self)
-        self.status_var.set(f"批量完成 · 成功 {ok_n} / 失败 {fail_n}")
-        # 去掉成功的勾选
-        for item in result.get("succeeded") or []:
+        p_name = str(card.get("person_name") or "").strip()
+        b_name = str(card.get("bank_name") or "").strip()
+        db_ok = True
+        try:
+            if p_name and b_name:
+                if repayment_type == "minimum":
+                    # 最低还款 -> 资金状态设为低于2K
+                    execute_update_person_bank_fund_status(
+                        p_name, b_name, "under_2k", card.get("repayment_date"), self.config_data
+                    )
+                else:
+                    # 全额还款 -> 资金状态重置为有钱
+                    execute_reset_person_bank_fund_by_repayment(p_name, b_name, self.config_data)
+
+            self.person_bank_funds = fetch_all_person_bank_fund_status(self.config_data)
+            self.bank_funds = fetch_all_bank_fund_status(self.config_data)
+            self.bill_repayment_types = fetch_repaid_bills_repayment_types(self.config_data)
+        except Exception as exc:
+            db_ok = False
+            logger.warning("还款成功但资金状态刷新失败: %s", exc)
+        self.load_dashboard(restore_bill_id=self.selected_bill_id)
+
+        type_text = "全额还款" if repayment_type == "full" else "最低还款"
+        fund_hint = "已恢复为【🟢有钱】" if repayment_type == "full" else "已标记为【🟡低于2K】"
+        if not db_ok:
+            fund_hint = "未更新（数据库不可用）"
+        self.status_var.set(f"还款成功 ({type_text}) · BillID {card.get('bill_id')}")
+        messagebox.showinfo(
+            "还款成功",
+            f"账单【{card.get('card_name') or card.get('bill_id')}】已成功记录【{type_text}】！\n持卡人资金状态{fund_hint}。",
+            parent=self,
+        )
+
+    def _on_repayment_fail(self, message: str) -> None:
+        self._set_busy(False)
+        self.status_var.set("还款失败")
+        messagebox.showerror("还款失败", f"账单还款失败：{message}", parent=self)
+
+    # ── delete bills ────────────────────────────────────
+    def submit_delete_bills(self, target_cards: list[dict[str, Any]] | None = None) -> None:
+        if self.busy:
+            return
+        card = target_cards[0] if target_cards else self._selected_card()
+        if not card:
+            messagebox.showwarning("提示", "请先检索并选中要删除的账单", parent=self)
+            return
+
+        if not self._confirm_delete_dialog(card):
+            return
+
+        bill_id = int(card["bill_id"])
+        logger.info("执行删除/停用账单 bill_id=%s", bill_id)
+        self._set_busy(True)
+        self.status_var.set("删除账单中…")
+
+        def work() -> None:
             try:
-                self.checked_bill_ids.discard(int(item.get("bill_id")))
-            except (TypeError, ValueError):
+                ok, msg, _count = execute_delete_bills([bill_id], self.config_data)
+            except Exception as exc:
+                msg = str(exc)
+                logger.error("删除账单 bill_id=%s 失败: %s\n%s", bill_id, msg, traceback.format_exc())
+                ok = False
+            self.after(0, lambda: self._on_delete_done(ok, msg, bill_id))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _confirm_delete_dialog(self, card: dict[str, Any]) -> bool:
+        lines = [
+            "⚠ 高危操作确认：",
+            "",
+            f"确定要删除账单【{card.get('card_name') or card.get('bill_id')}】吗？",
+            "",
+            f"持卡人：{card.get('person_name') or '-'}",
+            f"银行：{card.get('bank_name') or '-'}",
+            f"BillID：{card.get('bill_id')}",
+            "",
+            "【执行后果】",
+            "1. 停用该账单（BillStatus=0，系统看板不再展示该账单）",
+            "2. 解除该账单下所有绑定信用卡的关联（释放为自由卡片）",
+            "",
+            "确认删除吗？",
+        ]
+        return messagebox.askyesno("确认删除账单", "\n".join(lines), parent=self, default=messagebox.NO)
+
+    def _on_delete_done(self, ok: bool, msg: str, bill_id: int) -> None:
+        self._set_busy(False)
+        if ok:
+            if self.selected_bill_id == bill_id:
+                self.selected_bill_id = None
+
+            self.status_var.set("删除成功")
+            messagebox.showinfo("删除成功", msg, parent=self)
+            self.load_dashboard(restore_bill_id=None)
+            self._update_detail()
+            self._update_submit_state()
+        else:
+            self.status_var.set("删除失败")
+            messagebox.showerror("删除失败", msg, parent=self)
+
+    def _on_tree_right_click(self, event: tk.Event) -> None:
+        """表格右键菜单：支持同名同行换绑卡片、复制卡号/卡名、快速筛选。"""
+        row = self.tree.identify_row(event.y)
+        if not row:
+            return
+        bill_id = self._tree_iids.get(row)
+        if bill_id is None:
+            return
+        self.tree.selection_set(row)
+        self.tree.focus(row)
+        self.selected_bill_id = bill_id
+        self._update_detail()
+        self._update_submit_state()
+
+        card = self._selected_card()
+        if not card:
+            return
+
+        menu = tk.Menu(self, tearoff=0)
+        repay_label = "💳 记账单还款..."
+        delete_label = "🗑️ 删除账单..."
+        repay_cmd = lambda c=card: self.submit_repayment([c])
+        delete_cmd = lambda c=card: self.submit_delete_bills([c])
+
+        menu.add_command(
+            label=repay_label,
+            font=ui_font(10, "bold"),
+            command=repay_cmd,
+        )
+        p_name = str(card.get("person_name") or "").strip()
+        b_name = str(card.get("bank_name") or "").strip()
+        curr_fund = self._get_person_bank_fund_status(p_name, b_name)
+
+        fund_menu = tk.Menu(menu, tearoff=0)
+        fund_menu.add_command(
+            label=f"{'✔ ' if curr_fund == 'has_money' else '    '}🟢 有钱 (充足/可刷)",
+            font=ui_font(10, "bold" if curr_fund == "has_money" else "normal"),
+            command=lambda p=p_name, b=b_name: self.update_person_bank_fund(p, b, "has_money"),
+        )
+        fund_menu.add_command(
+            label=f"{'✔ ' if curr_fund == 'under_2k' else '    '}🟡 低于2K (额度紧张)",
+            font=ui_font(10, "bold" if curr_fund == "under_2k" else "normal"),
+            command=lambda p=p_name, b=b_name: self.update_person_bank_fund(p, b, "under_2k"),
+        )
+        fund_menu.add_command(
+            label=f"{'✔ ' if curr_fund == 'no_money' else '    '}🔴 没钱 (无可用额度)",
+            font=ui_font(10, "bold" if curr_fund == "no_money" else "normal"),
+            command=lambda p=p_name, b=b_name: self.update_person_bank_fund(p, b, "no_money"),
+        )
+        menu.add_cascade(
+            label=f"💰 资金状态【{p_name} · {b_name}】",
+            menu=fund_menu,
+            font=ui_font(10),
+        )
+        menu.add_separator()
+        menu.add_command(
+            label="🔄 换绑卡片 (同名同行)...",
+            font=ui_font(10),
+            command=lambda: self.show_rebind_dialog(bill_id),
+        )
+        menu.add_command(
+            label="✏️ 修改卡名...",
+            font=ui_font(10),
+            command=self._open_edit_card_name_dialog,
+        )
+        menu.add_command(
+            label=delete_label,
+            font=ui_font(10),
+            command=delete_cmd,
+        )
+        menu.add_separator()
+
+        card_no = str(card.get("card_no") or "").strip()
+        all_nos = card.get("card_nos") or []
+        if not card_no and all_nos:
+            card_no = str(all_nos[0]).strip()
+        if card_no:
+            menu.add_command(
+                label=f"📋 复制卡号 ({card.get('card_no_last4') or '...'})",
+                command=lambda c=card_no: self._copy_to_clip(c, "卡号已复制到剪贴板"),
+            )
+        card_name = str(card.get("card_name") or "").strip()
+        if card_name:
+            menu.add_command(
+                label="📋 复制卡名",
+                command=lambda cn=card_name: self._copy_to_clip(cn, "卡名已复制到剪贴板"),
+            )
+        person = str(card.get("person_name") or "").strip()
+        if person:
+            menu.add_command(
+                label=f"🔍 仅看持卡人: {person}",
+                command=lambda p=person: self._quick_filter_search(p),
+            )
+        bank = str(card.get("bank_name") or "").strip()
+        if bank:
+            menu.add_command(
+                label=f"🔍 仅看银行: {bank}",
+                command=lambda b=bank: self._quick_filter_search(b),
+            )
+
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _open_current_rebind_dialog(self) -> None:
+        """从右侧面板按钮打开当前选中账单的换绑弹窗。"""
+        if self.selected_bill_id is not None:
+            self.show_rebind_dialog(self.selected_bill_id)
+
+    def show_rebind_dialog(self, bill_id: int) -> None:
+        """弹出指定账单的换绑卡片对话框。"""
+        RebindCardDialog(self, bill_id)
+
+    def _open_edit_card_name_dialog(self) -> None:
+        """打开修改当前选中卡片名称的对话框。"""
+        card = self._selected_card()
+        if not card:
+            return
+        cc_id = card.get("credit_card_id")
+        if not cc_id:
+            messagebox.showinfo("提示", "该账单当前未绑定实体信用卡，请先通过「换绑卡片」绑定信用卡后再修改卡名。", parent=self)
+            return
+
+        c_nos = card.get("card_nos") or []
+        card_no = str(card.get("card_no") or (c_nos[0] if c_nos else ""))
+        EditCardNameDialog(
+            master=self,
+            credit_card_id=int(cc_id),
+            current_name=str(card.get("card_name") or ""),
+            bank_name=str(card.get("bank_name") or ""),
+            person_name=str(card.get("person_name") or ""),
+            card_no=card_no,
+        )
+
+    def _copy_to_clip(self, text: str, tip: str = "已复制") -> None:
+        """复制文本到剪贴板并在状态栏显示提示。"""
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self._set_status_pill(True)
+            self.status_text_var.set(tip)
+        except Exception as exc:
+            logger.error("复制到剪贴板异常: %s", exc)
+
+    def _quick_filter_search(self, keyword: str) -> None:
+        """右键快捷筛选：将搜索框设置为关键词并触发筛选。"""
+        self.search_var.set(keyword)
+        self._filter_and_display()
+
+    def show_today_swipes_dialog(self) -> None:
+        """打开或激活当天刷卡统计与银行明细弹窗。"""
+        if self._today_dialog is not None and self._today_dialog.winfo_exists():
+            self._today_dialog.lift()
+            self._today_dialog.focus_set()
+            self._today_dialog.refresh_data()
+            return
+        self._today_dialog = TodaySwipesDialog(self)
+
+
+TodaySwipesDialog = SwipeQueryDialog
+
+
+def enable_high_dpi_awareness() -> None:
+    """Windows 系统下开启 High-DPI 缩放感知，提升高分屏清晰度。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            try:
+                import ctypes
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
                 pass
-        self.selected_bill_id = None
-        self.load_dashboard()
 
 
 def main() -> None:
+    enable_high_dpi_awareness()
     log_path = setup_logging()
     try:
         app = SingleSwipeApp()

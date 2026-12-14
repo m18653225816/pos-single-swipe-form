@@ -8,7 +8,7 @@
 - 打包、现场用的稳定版在 **`main`**，默认不往 main 塞试验改动。  
 - 本分支做两件事：  
   1. macOS 风格三步界面等体验改进  
-  2. 按 [pos-form-system](https://github.com/ignativs1/pos-form-system) 契约对齐（只调 API，不直连库）  
+  2. 按 [pos-form-system](https://github.com/ignativs1/pos-form-system) 契约对齐（消费写入只调 API；卡名/资金/账单维护直连只读库）  
 - **你点头前不合并回 main。**
 
 ## 本分支相对 main 的要点

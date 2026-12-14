@@ -1,8 +1,17 @@
 {
   "api_base_url": "http://127.0.0.1:8767",
+  "api_token": "",
+  "db_host": "192.168.1.111",
+  "db_port": 3306,
+  "db_name": "AccountManagerV2",
+  "db_user": "root",
+  "db_password": "",
   "window_title": "单卡消费 Form · POS",
   "request_timeout_sec": 30,
   "auto_refresh_sec": 0,
   "last_pos_id": null,
-  "window_geometry": "920x640"
+  "last_idle_mode": "off",
+  "window_geometry": "1180x760",
+  "log_keep_sessions": 60,
+  "pipeline_execute_enabled": false
 }
