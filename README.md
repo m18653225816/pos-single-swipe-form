@@ -160,6 +160,14 @@ python tests/test_rebind.py
   - 数据库名包含 `test`
 - 其他测试不写生产库。
 
+### UI 验收（连真实 API）
+
+```bash
+python tools/acceptance_ui.py
+```
+
+读请求走真实服务器，写请求在 `ApiClient.request` 类级拦截并记录，不会落库；覆盖空检索不出全库、尾号命中、Enter 单笔提交、4 秒判重、取消零写入、820×560 紧凑排版等 21 项断言。退出码非 0 表示有断言失败。
+
 ## 与刷卡助手关系
 
 | 项目 | 职责 |
