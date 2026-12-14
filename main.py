@@ -2776,12 +2776,11 @@ class SingleSwipeApp(tk.Tk):
         if not card:
             messagebox.showwarning("提示", "请先检索并选中一张银行卡", parent=self)
             return
-        if not self._confirm_dialog(card):
-            return
 
         bill_id = int(card["bill_id"])
         pos_id = int(self.selected_pos_id)
         now = time.monotonic()
+        # 先判重，再弹确认窗：避免操作员确认后又被拦，白点一次。
         if self._last_submit == (bill_id, pos_id) and now - self._last_submit_at < 4.0:
             messagebox.showwarning(
                 "重复提交已拦截",
@@ -2791,6 +2790,9 @@ class SingleSwipeApp(tk.Tk):
                 parent=self,
             )
             return
+        if not self._confirm_dialog(card):
+            return
+
         self._last_submit = (bill_id, pos_id)
         self._last_submit_at = now
         request_id = self._pending_request_ids.get((bill_id, pos_id)) or new_request_id()
