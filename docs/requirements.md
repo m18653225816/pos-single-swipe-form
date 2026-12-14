@@ -111,7 +111,7 @@
 - [~] 超时提示“结果未知 · 请刷新核对”，不自动重试
 - [x] 820×560 下结果列表可见多行，底部操作不被裁切
 - [~] API 断开有明确提示
-- [ ] 可打包 exe
+- [x] 可打包 exe
 
 ### 8.1 验收记录（2026-12-14，v2.9.0）
 
@@ -131,8 +131,9 @@
 | 列宽填充 | 820/860/880/950/980/1010/1100/1150/1200/1400/1700/1920 | 每档「列宽合计 + 40 = 表格宽度」，无溢出、无空白、卡号不截断 |
 | 测试 | `test_search` 16 / `test_pipeline_planner` 7 / `test_api` 4 / `test_rebind` 8 skipped | 全绿；12 个模块 `py_compile` 通过 |
 | 回归脚本 | `python tools/acceptance_ui.py` | 21 项断言全 PASS；拦截写请求恰 1 条且为 `/api/swipes`，跑前跑后当天流水 0 条、卡片状态未变 |
+| exe 打包 | `python -m PyInstaller --onefile --windowed --name PosSingleSwipeForm main.py`（PyInstaller 6.22.3） | `dist/PosSingleSwipeForm.exe` 16.3 MB，启动后窗口标题 `单卡消费 Form · POS v2.9.0`、连上 API、POS 磁贴与 43 张卡正常渲染；全程只发 GET，跑完流水与统计不变 |
 
-待补：exe 打包需在目标机跑一次 `build.bat` 并启动验证；API 断开的 UI 提示建议下次现场断网复验一次。
+待补：API 断开的 UI 提示建议下次现场断网复验一次。
 
 ### 8.2 验收注意（踩过的坑）
 

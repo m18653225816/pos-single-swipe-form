@@ -122,6 +122,8 @@ build.bat
 
 产物：`dist\PosSingleSwipeForm.exe` + 配置与版本文件。
 
+注意 `dist\config.json` 由 `config.example.json` 复制而来，**不含数据库密码**；`db_host`/`db_user`/`db_name` 有默认值（见 `config.py`），只需补 `db_password`（或设环境变量 `POS_DB_PASSWORD`）。不配也能用，只是资金状态显示「离线」。
+
 ## 业务要点
 
 - **单机单卡**：一次只记 1 笔，不提供批量多选。
