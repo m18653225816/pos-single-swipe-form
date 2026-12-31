@@ -192,6 +192,28 @@ def run() -> None:
         # F. 全程不调批量接口
         check("F 未调用 batch", all("/batch" not in w["path"] for w in writes), len(writes))
 
+        # H. 发卡银行多选面板与右侧操作分组
+        app._open_bank_picker()
+        pump(0.2)
+        picker = app._bank_picker
+        check("H1 银行面板已打开", picker is not None and picker.winfo_exists())
+        first_bank = app._bank_catalog()[0]
+        app.selected_banks = {first_bank["full_names"][0]}
+        app._render_bank_chips()
+        app._render_results()
+        pump(0.2)
+        check(
+            "H2 银行过滤生效",
+            all(str(c.get("bank_name") or "").strip() in app.selected_banks for c in app._matched_cards()),
+            first_bank["short"],
+        )
+        app.selected_banks = set()
+        app._render_bank_chips()
+        app._render_results()
+        picker.destroy()
+        check("H3 常用操作分组可见", bool(app._group_common.winfo_ismapped() and app.secondary_box.winfo_ismapped()))
+        check("H4 危险操作独立分组", bool(app._group_danger.winfo_ismapped() and app.delete_btn.winfo_ismapped()))
+
         # G. 820x560 紧凑模式：列表多行、按钮不越界
         app._confirm_dialog = lambda c: True
         app.search_var.set("")

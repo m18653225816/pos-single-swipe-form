@@ -109,6 +109,8 @@ class SingleSwipeApp(tk.Tk):
         self.busy = False
         self._search_job: str | None = None
         self._show_all: bool = False  # 「全部卡片」快捷标签激活时为 True
+        self.selected_banks: set[str] = set()  # 银行多选面板选中的银行全称
+        self._bank_picker: Any = None
         self._compact_mode: bool = False
         self._last_submit: tuple[int, int] | None = None
         self._last_submit_at: float = 0.0
@@ -302,12 +304,33 @@ class SingleSwipeApp(tk.Tk):
             style.configure("TFrame", background=MAC["bg"])
             style.configure("TLabel", background=MAC["bg"], foreground=MAC["text"])
             style.configure("TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=6)
-            style.configure("Search.TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=8)
+            style.configure("Search.TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=8, borderwidth=0, relief="flat")
+            style.map("Search.TEntry", bordercolor=[("focus", "#FFFFFF")], lightcolor=[("focus", "#FFFFFF")])
             # 紧凑模式用更薄的输入框，把高度让给结果列表。
-            style.configure("Compact.TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=3)
+            style.configure("Compact.TEntry", fieldbackground="#FFFFFF", foreground=MAC["text"], padding=3, borderwidth=0, relief="flat")
+            style.configure(
+                "Horizontal.TScrollbar",
+                troughcolor=MAC["bg"],
+                background=MAC["border"],
+                arrowcolor=MAC["text_tertiary"],
+                borderwidth=0,
+                relief="flat",
+                gripcount=0,
+                arrowsize=10,
+            )
+            style.configure(
+                "Vertical.TScrollbar",
+                troughcolor=MAC["card"],
+                background=MAC["border"],
+                arrowcolor=MAC["text_tertiary"],
+                borderwidth=0,
+                relief="flat",
+                gripcount=0,
+                arrowsize=10,
+            )
             style.configure(
                 "Treeview",
-                rowheight=28,
+                rowheight=30,
                 font=ui_font(10),
                 fieldbackground=MAC["card"],
                 background=MAC["card"],
@@ -368,13 +391,13 @@ class SingleSwipeApp(tk.Tk):
                 "Danger.TButton",
                 padding=(10, 6),
                 font=ui_font(9),
-                background=MAC["bg"],
+                background=MAC["card"],
                 foreground=MAC["danger"],
                 borderwidth=0,
             )
             style.map(
                 "Danger.TButton",
-                background=[("active", "#FFEBE9")],
+                background=[("active", "#FFF0EE"), ("disabled", MAC["card"])],
                 foreground=[("active", MAC["danger"]), ("disabled", "#F3B4B0")],
             )
             style.configure("Title.TLabel", font=ui_font(15, "bold"), background=MAC["bg"], foreground=MAC["text"])
@@ -387,7 +410,7 @@ class SingleSwipeApp(tk.Tk):
 
         # ── 顶栏 ──
         header = tk.Frame(self, bg=MAC["bg"])
-        header.pack(fill="x", padx=16, pady=(14, 6))
+        header.pack(fill="x", padx=14, pady=(10, 4))
         left_h = tk.Frame(header, bg=MAC["bg"])
         left_h.pack(side="left", fill="x", expand=True)
         tk.Label(
@@ -439,12 +462,12 @@ class SingleSwipeApp(tk.Tk):
 
         # API 次要行（弱化，不抢主路径）
         api_row = tk.Frame(self, bg=MAC["bg"])
-        api_row.pack(fill="x", padx=16, pady=(0, 8))
-        tk.Label(api_row, text="API", font=ui_font(9), fg=MAC["text_tertiary"], bg=MAC["bg"]).pack(side="left")
-        self.api_entry = ttk.Entry(api_row, width=34)
+        api_row.pack(fill="x", padx=14, pady=(0, 4))
+        tk.Label(api_row, text="API", font=ui_font(8), fg=MAC["text_tertiary"], bg=MAC["bg"]).pack(side="left")
+        self.api_entry = ttk.Entry(api_row, width=30, style="Compact.TEntry")
         self.api_entry.insert(0, self.api.base_url)
-        self.api_entry.pack(side="left", padx=(6, 6))
-        ttk.Button(api_row, text="保存", style="Ghost.TButton", command=self._save_prefs_clicked).pack(side="left")
+        self.api_entry.pack(side="left", padx=(6, 6), ipady=1)
+        ttk.Button(api_row, text="保存", style="Ghost.TButton", command=self._save_prefs_clicked).pack(side="left", pady=0)
         self.auto_combo = ttk.Combobox(api_row, width=6, state="readonly", values=["关", "30秒", "60秒", "120秒"])
         sec = int(self.auto_refresh_var.get() or 0)
         self.auto_combo.set({0: "关", 30: "30秒", 60: "60秒", 120: "120秒"}.get(sec, "关"))
@@ -452,9 +475,9 @@ class SingleSwipeApp(tk.Tk):
         self.auto_combo.pack_forget()
 
         # ── ① 选机器 ──
-        pos_card = self._card_shell(self, fill="x", padx=16, pady=(0, 10))
+        pos_card = self._card_shell(self, fill="x", padx=14, pady=(0, 8))
         pos_inner = tk.Frame(pos_card, bg=MAC["card"])
-        pos_inner.pack(fill="x", padx=12, pady=12)
+        pos_inner.pack(fill="x", padx=12, pady=(8, 8))
         self.pos_inner = pos_inner
         self._pos_step_row = self._step_title(pos_inner, "1", "选机器", self.pos_meta_var)
         # 小窗口下用下拉框替代品牌胶囊，避免隐藏品牌切换入口。
@@ -469,23 +492,23 @@ class SingleSwipeApp(tk.Tk):
 
         self.brand_filter = tk.StringVar(value="")
         self.brand_chip_row = tk.Frame(pos_inner, bg=MAC["card"])
-        self.brand_chip_row.pack(fill="x", pady=(6, 4))
+        self.brand_chip_row.pack(fill="x", pady=(5, 3))
         self._brand_chip_widgets: list[tk.Widget] = []
 
-        self.pos_board_container = tk.Frame(pos_inner, bg=MAC["card"], height=96)
+        self.pos_board_container = tk.Frame(pos_inner, bg=MAC["card"], height=72)
         self.pos_board_container.pack(fill="x")
         self.pos_board_container.pack_propagate(False)
 
         # 单行横向滚动：机器再多也不会把「找卡/列表」挤出屏幕。
         self.pos_canvas = tk.Canvas(
-            self.pos_board_container, bg=MAC["card"], highlightthickness=0, height=76
+            self.pos_board_container, bg=MAC["card"], highlightthickness=0, height=56
         )
         self.pos_canvas.pack(side="top", fill="both", expand=True)
         self.pos_scroll = ttk.Scrollbar(
-            self.pos_board_container, orient="horizontal", command=self.pos_canvas.xview
+            self.pos_board_container, orient="horizontal", command=self.pos_canvas.xview, style="Horizontal.TScrollbar"
         )
-        self.pos_scroll.pack(side="bottom", fill="x")
-        self.pos_canvas.configure(xscrollcommand=self.pos_scroll.set)
+        self.pos_scroll.pack_forget()
+        self.pos_canvas.configure(xscrollcommand=self._on_pos_xscroll)
 
         self.pos_board = tk.Frame(self.pos_canvas, bg=MAC["card"])
         self._pos_board_window = self.pos_canvas.create_window((0, 0), window=self.pos_board, anchor="nw")
@@ -495,15 +518,15 @@ class SingleSwipeApp(tk.Tk):
         self._pos_tile_buttons: dict[int, Any] = {}
 
         # ── ② 找卡：大搜索 + 智能快捷 Chip 标签 ──
-        tools = self._card_shell(self, fill="x", padx=16, pady=(0, 10))
+        tools = self._card_shell(self, fill="x", padx=14, pady=(0, 8))
         tools_inner = tk.Frame(tools, bg=MAC["card"])
-        tools_inner.pack(fill="x", padx=12, pady=12)
+        tools_inner.pack(fill="x", padx=12, pady=(8, 8))
         self.tools_inner = tools_inner
         self._tools_step_row = self._step_title(tools_inner, "2", "找卡")
 
-        # 主搜索行（独占一行，视觉中心）
+        # 主搜索行（独占一行，视觉中心；单层描边，聚焦时外框变蓝）
         search_row = tk.Frame(tools_inner, bg=MAC["card"])
-        search_row.pack(fill="x", pady=(10, 6))
+        search_row.pack(fill="x", pady=(6, 4))
         self.search_row = search_row
         search_wrap = tk.Frame(
             search_row,
@@ -515,13 +538,15 @@ class SingleSwipeApp(tk.Tk):
         tk.Label(
             search_wrap,
             text="⌕",
-            font=ui_font(14),
+            font=ui_font(13),
             fg=MAC["text_tertiary"],
             bg="#FFFFFF",
             padx=8,
         ).pack(side="left")
         self.search_entry = ttk.Entry(search_wrap, textvariable=self.search_var, style="Search.TEntry")
-        self.search_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        self.search_entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 8))
+        self.search_entry.bind("<FocusIn>", lambda _e: search_wrap.configure(highlightbackground=MAC["accent"]))
+        self.search_entry.bind("<FocusOut>", lambda _e: search_wrap.configure(highlightbackground=MAC["border"]))
         ttk.Button(search_row, text="清空", style="Ghost.TButton", command=self._clear_search).pack(
             side="left", padx=(8, 0)
         )
@@ -541,32 +566,29 @@ class SingleSwipeApp(tk.Tk):
             anchor="w",
         )
         self.filter_summary_lbl.pack(side="left")
+        # 排列方式常驻摘要行，折叠/展开都不额外占一行；side=right 按逆序 pack
         self.advanced_toggle_btn = ttk.Button(
             filter_bar, text="高级筛选 ⌄", style="Ghost.TButton", command=self._toggle_advanced_filters
         )
         self.advanced_toggle_btn.pack(side="right")
+        self.group_by_combo = ttk.Combobox(
+            filter_bar, state="readonly", width=9, values=["按账单组", "按银行", "按持卡人", "平铺"]
+        )
+        _gmap = {"bill_group": "按账单组", "bank": "按银行", "person": "按持卡人", "none": "平铺"}
+        self.group_by_combo.set(_gmap.get(self.card_group_by.get(), "按账单组"))
+        self.group_by_combo.bind("<<ComboboxSelected>>", self._on_group_by_changed)
+        self.group_by_combo.pack(side="right", padx=(0, 8))
+        tk.Label(
+            filter_bar, text="排列", font=ui_font(9), fg=MAC["text_tertiary"], bg=MAC["card"]
+        ).pack(side="right", padx=(0, 4))
 
         # 高级筛选面板（默认折叠，展开后按需显示）
         self.advanced_frame = tk.Frame(tools_inner, bg=MAC["card"])
         self._advanced_open = False
 
-        # 排列方式
-        sort_row = tk.Frame(self.advanced_frame, bg=MAC["card"])
-        sort_row.pack(fill="x", pady=(6, 4))
-        tk.Label(
-            sort_row, text="排列", font=ui_font(9, "bold"), fg=MAC["text_secondary"], bg=MAC["card"]
-        ).pack(side="left", padx=(0, 6))
-        self.group_by_combo = ttk.Combobox(
-            sort_row, state="readonly", width=9, values=["按账单组", "按银行", "按持卡人", "平铺"]
-        )
-        _gmap = {"bill_group": "按账单组", "bank": "按银行", "person": "按持卡人", "none": "平铺"}
-        self.group_by_combo.set(_gmap.get(self.card_group_by.get(), "按账单组"))
-        self.group_by_combo.bind("<<ComboboxSelected>>", self._on_group_by_changed)
-        self.group_by_combo.pack(side="left")
-
-        # ── 核心属性筛选（账单组 + 消费周期 + 显示范围 + 重置）──
+        # ── 核心属性筛选：两行排布，窄窗口不横向裁切 ──
         attr_row = tk.Frame(self.advanced_frame, bg=MAC["card"])
-        attr_row.pack(fill="x", pady=(4, 8))
+        attr_row.pack(fill="x", pady=(4, 4))
 
         # [属性 1] 账单组
         tk.Label(
@@ -579,7 +601,7 @@ class SingleSwipeApp(tk.Tk):
 
         # 分隔符
         tk.Label(
-            attr_row, text="│", font=ui_font(9), fg=MAC["border"], bg=MAC["card"]
+            attr_row, text="│", font=ui_font(9), fg=MAC["border_soft"], bg=MAC["card"]
         ).pack(side="left", padx=12)
 
         # [属性 2] 消费周期（空闲天数）
@@ -591,23 +613,21 @@ class SingleSwipeApp(tk.Tk):
         self._idle_seg_widgets: list[tk.Widget] = []
         self._refresh_idle_segment()
 
-        # 分隔符
-        tk.Label(
-            attr_row, text="│", font=ui_font(9), fg=MAC["border"], bg=MAC["card"]
-        ).pack(side="left", padx=12)
+        attr_row2 = tk.Frame(self.advanced_frame, bg=MAC["card"])
+        attr_row2.pack(fill="x", pady=(2, 6))
 
         # [属性 3] 显示范围（全部卡片 vs 智能推荐）
         tk.Label(
-            attr_row, text="显示范围", font=ui_font(9, "bold"), fg=MAC["text_secondary"], bg=MAC["card"]
+            attr_row2, text="显示范围", font=ui_font(9, "bold"), fg=MAC["text_secondary"], bg=MAC["card"]
         ).pack(side="left", padx=(0, 6))
-        self.scope_seg_host = tk.Frame(attr_row, bg=MAC["card"])
+        self.scope_seg_host = tk.Frame(attr_row2, bg=MAC["card"])
         self.scope_seg_host.pack(side="left")
         self._scope_seg_widgets: list[tk.Widget] = []
         self._refresh_scope_segment()
 
         # 右侧：重置所有筛选按钮
         ttk.Button(
-            attr_row, text="↺ 重置所有筛选", style="Ghost.TButton", command=self._reset_all_filters
+            attr_row2, text="↺ 重置所有筛选", style="Ghost.TButton", command=self._reset_all_filters
         ).pack(side="right")
 
         # ── 发卡银行快捷导航 ──
@@ -616,23 +636,25 @@ class SingleSwipeApp(tk.Tk):
 
         tk.Label(
             bank_row, text="发卡银行", font=ui_font(9, "bold"), fg=MAC["text_secondary"], bg=MAC["card"]
-        ).pack(side="left", padx=(0, 8))
+        ).pack(side="left", anchor="n", pady=6, padx=(0, 8))
 
         self.bank_chip_host = tk.Frame(bank_row, bg=MAC["card"])
         self.bank_chip_host.pack(side="left", fill="x", expand=True)
+        self.bank_chip_host.bind("<Configure>", self._on_bank_chip_host_configure)
         self._bank_chip_widgets: list[tk.Widget] = []
+        self._last_bank_chip_width = 0
 
         self._render_bank_chips()
         self._update_filter_summary()
 
         # ── ③ 列表 + 预览确认 ──
         main = tk.Frame(self, bg=MAC["bg"])
-        main.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        main.pack(fill="both", expand=True, padx=14, pady=(0, 10))
         self.main_frame = main
 
         list_card = self._card_shell(main, side="left", fill="both", expand=True)
         list_head = tk.Frame(list_card, bg=MAC["card"])
-        list_head.pack(fill="x", padx=14, pady=(12, 6))
+        list_head.pack(fill="x", padx=12, pady=(8, 4))
         step3 = tk.Label(
             list_head,
             text="3",
@@ -721,28 +743,25 @@ class SingleSwipeApp(tk.Tk):
         self.tree.bind("<Double-1>", self._on_tree_double)
         self.tree.bind("<Button-3>", self._on_tree_right_click)
         self.tree.bind("<Button-2>", self._on_tree_right_click)
-        self.tree.tag_configure("repaid", foreground="#D97706")
-        self.tree.tag_configure("swiped", foreground="#6B7280")
-        self.tree.tag_configure("ready", foreground="#059669")
-        self.tree.tag_configure(
-            "under_2k",
-            background="#FEF9C3",
-            foreground="#854D0E",
-            font=ui_font(10, "bold"),
-        )
-        self.tree.tag_configure(
-            "no_money",
-            background="#FEE2E2",
-            foreground="#991B1B",
-            font=ui_font(10, "bold"),
-        )
-        self.tree.tag_configure(
-            "repaid_minimum",
-            background="#FEF3C7",
-            foreground="#B45309",
-            font=ui_font(10, "bold"),
-        )
+        # 行文字保持中性深灰，状态色只由「状态」列的圆点表达，避免整片绿刺眼
+        self.tree.tag_configure("repaid", foreground=MAC["text"])
+        self.tree.tag_configure("swiped", foreground=MAC["text_secondary"])
+        self.tree.tag_configure("ready", foreground=MAC["text"])
+        self.tree.tag_configure("under_2k", background="#FFF9E6", foreground=MAC["text"])
+        self.tree.tag_configure("no_money", background="#FFEBEA", foreground=MAC["text"])
+        self.tree.tag_configure("repaid_minimum", background="#FFF4E5", foreground=MAC["text"])
         self.tree.tag_configure("group", foreground=MAC["text_secondary"], font=ui_font(9, "bold"))
+        # 空结果引导：表格无行时显示，替代一整块空白
+        self.empty_hint = tk.Label(
+            list_card,
+            text="输入尾号 / 卡名开始找卡\n或点「高级筛选」查看「该机未消费」的推荐卡片",
+            font=ui_font(10),
+            fg=MAC["text_tertiary"],
+            bg=MAC["card"],
+            justify="center",
+        )
+        self.empty_hint.place(relx=0.5, rely=0.28, anchor="center")
+        self.empty_hint.place_forget()
 
         # 右侧预览（宽度随窗口自适应，270~210px）
         action = tk.Frame(
@@ -758,7 +777,7 @@ class SingleSwipeApp(tk.Tk):
         act_inner = tk.Frame(action, bg=MAC["card"])
         act_inner.pack(fill="both", expand=True, padx=14, pady=10)
         act_inner.grid_columnconfigure(0, weight=1)
-        act_inner.grid_rowconfigure(2, weight=1)
+        act_inner.grid_rowconfigure(4, weight=1)
         self.act_inner = act_inner
 
         preview_head = tk.Frame(act_inner, bg=MAC["card"])
@@ -779,49 +798,47 @@ class SingleSwipeApp(tk.Tk):
             bg=MAC["card"],
         ).pack(side="left", padx=(8, 0), pady=(2, 0))
 
-        # 预览卡片区（固定 76px 高度，不随文字折行弹性挤压）
+        # 预览卡片区：高度随文字自适应，标题与副标题不被裁切
         self.preview_shell = tk.Frame(
             act_inner,
             bg=MAC["accent_soft"],
             highlightbackground=MAC["border_soft"],
             highlightthickness=1,
-            height=68,
         )
         self.preview_shell.grid(row=1, column=0, sticky="ew", pady=(8, 6))
-        self.preview_shell.pack_propagate(False)
 
         preview_pad = tk.Frame(self.preview_shell, bg=MAC["accent_soft"])
         preview_pad.pack(fill="both", expand=True, padx=12, pady=8)
         self.preview_title = tk.Label(
             preview_pad,
             text="尚未选卡",
-            font=ui_font(12, "bold"),
+            font=ui_font(11, "bold"),
             fg=MAC["text"],
             bg=MAC["accent_soft"],
             anchor="w",
             justify="left",
-            wraplength=214,
+            wraplength=230,
         )
         self.preview_title.pack(fill="x")
         self.preview_sub = tk.Label(
             preview_pad,
-            text="先选机器，再搜索或筛选卡片",
-            font=ui_font(8),
+            text="选机器后搜卡，点选结果即预览",
+            font=ui_font(9),
             fg=MAC["text_secondary"],
             bg=MAC["accent_soft"],
             anchor="w",
             justify="left",
-            wraplength=214,
+            wraplength=230,
         )
-        self.preview_sub.pack(fill="x", pady=(2, 0))
+        self.preview_sub.pack(fill="x", pady=(4, 0))
 
-        # 操作按钮区底部锚定：窗口变矮时优先收缩详情区，保证按钮始终可见
+        # 预览 → 详情 → 主按钮紧邻成组，剩余高度自然留在下方，避免上下割裂
         panel_actions = tk.Frame(act_inner, bg=MAC["card"])
-        panel_actions.grid(row=3, column=0, sticky="ew")
+        panel_actions.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         self.panel_actions = panel_actions
 
         detail_container = tk.Frame(act_inner, bg=MAC["card"])
-        detail_container.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+        detail_container.grid(row=2, column=0, sticky="ew", pady=(0, 2))
         self.detail_container = detail_container
 
         self.detail_label = tk.Label(
@@ -857,43 +874,54 @@ class SingleSwipeApp(tk.Tk):
         )
         self.submit_btn.pack(fill="x", pady=(6, 2))
 
+        style.configure(
+            "Tool.TButton",
+            padding=(6, 4),
+            font=ui_font(9),
+            background=MAC["fill"],
+            foreground=MAC["text"],
+            borderwidth=0,
+        )
+        style.map("Tool.TButton", background=[("active", MAC["fill_hover"]), ("disabled", MAC["fill"])])
         self._group_common = self._panel_group_label(panel_actions, "常用操作")
-        # 次级操作常驻「更多操作」菜单，右侧只保留主路径，避免小窗被裁切
-        self._group_common.pack_forget()
+        self._group_common.pack(fill="x", pady=(8, 2))
 
+        # P1 常用操作常驻，2x2 紧凑排布；批量与危险操作降级到「更多」或独立危险区
         self.secondary_box = tk.Frame(panel_actions, bg=MAC["card"])
         self.secondary_box.pack(fill="x")
-        self.secondary_box.pack_forget()
+        self.secondary_box.grid_columnconfigure(0, weight=1, uniform="tool_btn")
+        self.secondary_box.grid_columnconfigure(1, weight=1, uniform="tool_btn")
         self.repay_btn = ttk.Button(
-            self.secondary_box, text="💳 账单还款", style="Secondary.TButton", command=self.submit_repayment, state="disabled"
+            self.secondary_box, text="账单还款", style="Tool.TButton", command=self.submit_repayment, state="disabled"
         )
-        self.repay_btn.pack(fill="x", pady=(0, 3))
-        self.rebind_btn = ttk.Button(
-            self.secondary_box, text="🔄 换绑卡片 (同名同行)", style="Ghost.TButton", command=self._open_current_rebind_dialog, state="disabled"
-        )
-        self.rebind_btn.pack(fill="x", pady=(0, 3))
+        self.repay_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3), pady=(0, 3))
         self.rename_btn = ttk.Button(
-            self.secondary_box, text="✏️ 修改卡名", style="Ghost.TButton", command=self._open_edit_card_name_dialog, state="disabled"
+            self.secondary_box, text="修改卡名", style="Tool.TButton", command=self._open_edit_card_name_dialog, state="disabled"
         )
-        self.rename_btn.pack(fill="x", pady=(0, 3))
+        self.rename_btn.grid(row=0, column=1, sticky="ew", pady=(0, 3))
         self.fund_status_btn = ttk.Button(
-            self.secondary_box, text="💰 资金状态", style="Ghost.TButton", command=self._open_fund_status_popup, state="disabled"
+            self.secondary_box, text="资金状态", style="Tool.TButton", command=self._open_fund_status_popup, state="disabled"
         )
-        self.fund_status_btn.pack(fill="x", pady=(0, 3))
+        self.fund_status_btn.grid(row=1, column=0, sticky="ew", padx=(0, 3))
+        self.rebind_btn = ttk.Button(
+            self.secondary_box, text="换绑卡片", style="Tool.TButton", command=self._open_current_rebind_dialog, state="disabled"
+        )
+        self.rebind_btn.grid(row=1, column=1, sticky="ew")
         self.bank_fund_btn = self.fund_status_btn
-        # 产品定位为单笔消费：不再提供批量入口，更多操作只保留账单级工具。
+
+        # 产品定位为单笔消费：不设批量入口，更多操作只承载次级工具
         self.more_btn = ttk.Button(
             panel_actions, text="更多操作 ▾", style="Ghost.TButton", command=self._show_more_menu
         )
-        self.more_btn.pack(fill="x", pady=(4, 2))
+        self.more_btn.pack(fill="x", pady=(6, 0))
 
+        # 危险操作独立分区：红字白底 + 至少 12px 间距，不铺大面积红色背景
         self._group_danger = self._panel_group_label(panel_actions, "危险操作")
-        # 危险操作不常驻主面板，只从「更多操作」进入，避免小窗口挤掉主按钮。
-        self._group_danger.pack_forget()
-
+        self._group_danger.pack(fill="x", pady=(14, 2))
         self.delete_btn = ttk.Button(
-            panel_actions, text="🗑️ 删除账单", style="Danger.TButton", command=self.submit_delete_bills, state="disabled"
+            panel_actions, text="删除账单", style="Danger.TButton", command=self.submit_delete_bills, state="disabled"
         )
+        self.delete_btn.pack(fill="x")
         self.panel_hint = tk.Label(
             panel_actions,
             text="↑↓ 选择 · ⏎ 提交\n双击直接确认 · Esc 清除",
@@ -902,7 +930,25 @@ class SingleSwipeApp(tk.Tk):
             bg=MAC["card"],
             justify="left",
         )
-        # 快捷键提示不常驻，避免在 760 高度下挤掉主按钮；从「更多操作」查看。
+
+        # ── 底部状态栏：快捷键提示始终可见，不占右侧操作区高度 ──
+        status_bar = tk.Frame(self, bg=MAC["bg"], height=22)
+        status_bar.pack(fill="x", padx=14, pady=(0, 4))
+        status_bar.pack_propagate(False)
+        tk.Label(
+            status_bar,
+            text="↑↓ 选择 · ⏎ 提交 · 双击确认 · Esc 清除",
+            font=ui_font(8),
+            fg=MAC["text_tertiary"],
+            bg=MAC["bg"],
+        ).pack(side="left")
+        tk.Label(
+            status_bar,
+            text="F5 刷新 · F6 当天刷卡 · F2 改卡名",
+            font=ui_font(8),
+            fg=MAC["text_tertiary"],
+            bg=MAC["bg"],
+        ).pack(side="right")
 
         self.bind("<F2>", lambda _e: self._open_edit_card_name_dialog())
         self.bind("<F5>", lambda _e: self.refresh_all())
@@ -939,7 +985,7 @@ class SingleSwipeApp(tk.Tk):
         self._layout_column_widths(visible, tree.winfo_width() if tree.winfo_ismapped() else 0)
 
     def _layout_column_widths(self, visible: list[str], tree_width: int) -> None:
-        """把表格多出来的宽度按比例分给可见列，大窗口下不留下整块空白。"""
+        """按信息权重分配列宽：大窗口不右侧留白，也不把每列平均拉散。"""
         tree = getattr(self, "tree", None)
         base = getattr(self, "_column_widths", None)
         if tree is None or not base or tree_width <= 1:
@@ -948,12 +994,32 @@ class SingleSwipeApp(tk.Tk):
         if total <= 0:
             return
         extra = tree_width - 40 - total  # 40 = 左侧树列（分组缩进）
-        leftover = 0
+        weights = {
+            "card": 0.32,
+            "bank": 0.22,
+            "card_no": 0.16,
+            "status": 0.12,
+            "repay_date": 0.08,
+            "person": 0.05,
+            "idle": 0.03,
+            "last4": 0.02,
+        }
+        caps = {
+            "card": 300,
+            "bank": 220,
+            "card_no": 240,
+            "status": 160,
+            "repay_date": 140,
+            "person": 110,
+            "idle": 80,
+            "last4": 70,
+        }
+        shares = [0] * len(visible)
         if extra > 0:
-            shares = [int(extra * base.get(c, 0) / total) for c in visible]
-            leftover = extra - sum(shares)
+            for idx, col in enumerate(visible):
+                room = max(0, caps.get(col, 120) - base.get(col, 60))
+                shares[idx] = min(room, int(extra * weights.get(col, 0)))
         else:
-            shares = [0] * len(visible)
             # 空间不足时按可读性顺序回收，避免卡号等关键列被裁掉半个数字。
             floors = {
                 "card": 122,
@@ -977,8 +1043,7 @@ class SingleSwipeApp(tk.Tk):
                 deficit -= take
         try:
             for idx, col in enumerate(visible):
-                grow = shares[idx] + (leftover if idx == len(visible) - 1 else 0)
-                tree.column(col, width=max(40, base.get(col, 60) + grow), stretch=False)
+                tree.column(col, width=max(40, base.get(col, 60) + shares[idx]), stretch=False)
         except tk.TclError:
             pass
 
@@ -1009,9 +1074,9 @@ class SingleSwipeApp(tk.Tk):
         try:
             if int(self.action_panel.cget("width")) != target:
                 self.action_panel.configure(width=target)
-                self.detail_label.configure(wraplength=max(170, target - 40))
-                self.preview_title.configure(wraplength=max(150, target - 56))
-                self.preview_sub.configure(wraplength=max(150, target - 56))
+                self.detail_label.configure(wraplength=max(170, target - 36))
+                self.preview_title.configure(wraplength=max(150, target - 36))
+                self.preview_sub.configure(wraplength=max(150, target - 36))
         except tk.TclError:
             pass
         compact = height < 700
@@ -1020,13 +1085,17 @@ class SingleSwipeApp(tk.Tk):
             self._apply_compact_mode(compact)
 
     def _on_quick_bank_tag(self, bank_full: str) -> None:
-        """点击银行标签：切换搜索词为该银行，再次点击取消。"""
-        curr = (self.search_var.get() or "").strip()
-        if bank_full in curr or (curr in bank_full and bool(curr)):
-            self.search_var.set("")
+        """切换单个银行筛选，再次点击取消。"""
+        cur = set(self.selected_banks)
+        if bank_full in cur:
+            cur.discard(bank_full)
         else:
-            self.search_var.set(bank_full)
-        self._render_bank_chips()
+            cur = {bank_full}
+        self.selected_banks = cur
+        self._render_quick_tags()
+        self._render_results()
+        self._update_detail()
+        self._update_submit_state()
 
     def _refresh_scope_segment(self) -> None:
         """刷新显示范围分段控件：智能推荐 vs 全部卡片。"""
@@ -1052,6 +1121,7 @@ class SingleSwipeApp(tk.Tk):
     def _reset_all_filters(self) -> None:
         """重置所有筛选：清空搜索框、账单组、消费周期，展示全部卡片。"""
         self.search_var.set("")
+        self.selected_banks = set()
         self.bill_group_filter.set("all")
         self.idle_mode.set("off")
         self._show_all = True
@@ -1131,12 +1201,17 @@ class SingleSwipeApp(tk.Tk):
                 for w in (self.preview_head, self.preview_shell, self.detail_container):
                     w.grid_remove()
                 self.compact_summary.grid()
-                for w in (self.panel_hint, self._group_danger, self.delete_btn):
+                for w in (
+                    self.panel_hint,
+                    self._group_common,
+                    self.secondary_box,
+                    self._group_danger,
+                    self.delete_btn,
+                ):
                     w.pack_forget()
                 # 步骤 2 被收起后，单独保留 1/3 编号会造成跳号，索性只留标题。
                 for b in badges.values():
                     b.pack_forget()
-                self.act_inner.grid_rowconfigure(2, weight=0)
                 if hasattr(self, "_tools_step_row"):
                     self._tools_step_row.pack_forget()
                 if hasattr(self, "brand_chip_row"):
@@ -1146,16 +1221,16 @@ class SingleSwipeApp(tk.Tk):
                 if hasattr(self, "pos_combo"):
                     self._sync_pos_combo()
                 if hasattr(self, "pos_inner"):
-                    self.pos_inner.pack_configure(pady=(6, 6))
+                    self.pos_inner.pack_configure(pady=(5, 5))
                 if hasattr(self, "tools_inner"):
-                    self.tools_inner.pack_configure(pady=(6, 6))
+                    self.tools_inner.pack_configure(pady=(5, 5))
                 if hasattr(self, "search_row"):
-                    self.search_row.pack_configure(pady=(6, 4))
+                    self.search_row.pack_configure(pady=(4, 2))
                 if hasattr(self, "search_entry"):
                     self.search_entry.pack_configure(ipady=2)
                     self.search_entry.configure(style="Compact.TEntry")
                 if hasattr(self, "main_frame"):
-                    self.main_frame.pack_configure(pady=(0, 8))
+                    self.main_frame.pack_configure(pady=(0, 6))
                 self.act_inner.pack_configure(padx=10, pady=4)
                 self.submit_btn.pack_configure(pady=(4, 2))
                 self.more_btn.pack_configure(pady=(3, 2))
@@ -1174,21 +1249,33 @@ class SingleSwipeApp(tk.Tk):
                 if hasattr(self, "pos_board_container") and not self.pos_board_container.winfo_manager():
                     self.pos_board_container.pack(fill="x", after=self._pos_step_row)
                 if hasattr(self, "pos_inner"):
-                    self.pos_inner.pack_configure(pady=12)
+                    self.pos_inner.pack_configure(pady=(8, 8))
                 if hasattr(self, "tools_inner"):
-                    self.tools_inner.pack_configure(pady=12)
+                    self.tools_inner.pack_configure(pady=(8, 8))
                 if hasattr(self, "search_row"):
-                    self.search_row.pack_configure(pady=(10, 6))
+                    self.search_row.pack_configure(pady=(6, 4))
                 if hasattr(self, "search_entry"):
-                    self.search_entry.pack_configure(ipady=6)
+                    self.search_entry.pack_configure(ipady=4)
                     self.search_entry.configure(style="Search.TEntry")
                 if hasattr(self, "main_frame"):
-                    self.main_frame.pack_configure(pady=(0, 14))
+                    self.main_frame.pack_configure(pady=(0, 10))
                 self._render_brand_chips([b for b, _ in self._group_pos_by_brand()])
-                self.act_inner.pack_configure(padx=14, pady=14)
-                self.act_inner.grid_rowconfigure(2, weight=1)
-                self.submit_btn.pack_configure(pady=(8, 3))
-                self.more_btn.pack_configure(pady=(5, 3))
+                for w in (
+                    self.submit_btn,
+                    self._group_common,
+                    self.secondary_box,
+                    self.more_btn,
+                    self._group_danger,
+                    self.delete_btn,
+                ):
+                    w.pack_forget()
+                self.submit_btn.pack(fill="x", pady=(6, 2))
+                self._group_common.pack(fill="x", pady=(8, 2))
+                self.secondary_box.pack(fill="x")
+                self.more_btn.pack(fill="x", pady=(6, 0))
+                self._group_danger.pack(fill="x", pady=(14, 2))
+                self.delete_btn.pack(fill="x")
+                self.act_inner.pack_configure(padx=14, pady=10)
                 self.preview_head.grid()
                 self.preview_shell.grid()
                 self.detail_container.grid()
@@ -1208,13 +1295,21 @@ class SingleSwipeApp(tk.Tk):
             return
         if hasattr(self, "filter_summary_lbl"):
             self.filter_summary_lbl.configure(fg=MAC["text_secondary"])
+        parts: list[str] = []
+        query = (self.search_var.get() or "").strip()
+        if query:
+            parts.append(f"关键词「{query[:16]}」")
+        if self.selected_banks:
+            parts.append(f"银行 {len(self.selected_banks)} 家")
         group = str(self.bill_group_filter.get() or "all")
-        group_text = "全部账单" if group == "all" else f"账单组 {('G' + group) if group.isdigit() else group}"
-        idle_text = {"off": "不限周期", "30": "≥1个月未刷", "60": "≥2个月未刷"}.get(
-            str(self.idle_mode.get() or "off"), "不限周期"
-        )
-        scope_text = "全部卡片" if getattr(self, "_show_all", False) else "智能推荐"
-        self.filter_summary_var.set(" · ".join([group_text, idle_text, scope_text]))
+        if group != "all":
+            parts.append(f"账单组 G{group}" if group.isdigit() else f"账单组 {group}")
+        threshold = self._idle_days_threshold()
+        if threshold is not None:
+            parts.append(f"未消费≥{threshold}天")
+        if getattr(self, "_show_all", False):
+            parts.append("全部卡片")
+        self.filter_summary_var.set(" · ".join(parts) if parts else "输入尾号 / 卡名开始检索")
 
     def _update_step_states(self) -> None:
         """轻量步骤态：已完成=绿、当前=蓝、未开始=灰。"""
@@ -1238,189 +1333,213 @@ class SingleSwipeApp(tk.Tk):
             except tk.TclError:
                 pass
 
+    def _on_bank_chip_host_configure(self, _event: tk.Event) -> None:
+        """银行筛选已收敛为单行入口，容器宽度变化无需重排。"""
+        return
+
     def _render_bank_chips(self) -> None:
-        """渲染第 3 行：发卡银行快捷导航 Chip（首项为全部银行，后接各大银行简称+最后消费日）。"""
-        for w in getattr(self, "_bank_chip_widgets", []):
-            try:
-                w.destroy()
-            except tk.TclError:
-                pass
-        self._bank_chip_widgets: list[tk.Widget] = []
-        if not hasattr(self, "bank_chip_host"):
+        """渲染发卡银行快捷导航 Chip（首项为全部银行，后接各大银行简称+最后消费日）。"""
+        if getattr(self, "_rendering_bank_chips", False):
             return
+        self._rendering_bank_chips = True
+        try:
+            self._render_bank_chips_inner()
+        finally:
+            self._rendering_bank_chips = False
 
-        q_text = (self.search_var.get() or "").strip()
+    @staticmethod
+    def _bank_short_name(full: str) -> str:
+        """银行全称转简称，供银行选择面板与筛选摘要共用。"""
+        prefixes = (
+            ("中国银行", "中行"),
+            ("中国工商银行", "工行"),
+            ("工商银行", "工行"),
+            ("中国农业银行", "农行"),
+            ("农业银行", "农行"),
+            ("中国建设银行", "建行"),
+            ("建设银行", "建行"),
+            ("交通银行", "交行"),
+            ("招商银行", "招行"),
+            ("中信银行", "中信行"),
+            ("中国光大银行", "光大行"),
+            ("光大银行", "光大行"),
+            ("中国民生银行", "民生行"),
+            ("民生银行", "民生行"),
+            ("中国平安银行", "平安行"),
+            ("平安银行", "平安行"),
+            ("上海浦东发展银行", "浦发行"),
+            ("浦发银行", "浦发行"),
+            ("中国邮政储蓄银行", "邮储行"),
+            ("邮政储蓄银行", "邮储行"),
+            ("兴业银行", "兴业行"),
+            ("华夏银行", "华夏行"),
+            ("汇丰银行", "汇丰行"),
+            ("河北银行", "河北行"),
+        )
+        for prefix, short in prefixes:
+            if full.startswith(prefix):
+                return short
+        return (
+            full.replace("中国", "")
+            .replace("股份有限公司", "")
+            .replace("有限责任公司", "")
+            .replace("银行", "行")
+        )
 
-        # 收集账单表中所有银行信息
-        bank_info: dict[str, dict] = {}
+    def _bank_catalog(self) -> list[dict[str, Any]]:
+        """汇总卡表里的银行简称、卡片数与最后消费日，按卡片数降序。"""
+        bank_info: dict[str, dict[str, Any]] = {}
         for c in getattr(self, "cards", []):
             b_full = str(c.get("bank_name") or "").strip()
             if not b_full:
                 continue
-            if b_full.startswith("中国银行"):
-                short_b = "中行"
-            elif b_full.startswith("中国工商银行") or b_full.startswith("工商银行"):
-                short_b = "工行"
-            elif b_full.startswith("中国农业银行") or b_full.startswith("农业银行"):
-                short_b = "农行"
-            elif b_full.startswith("中国建设银行") or b_full.startswith("建设银行"):
-                short_b = "建行"
-            elif b_full.startswith("交通银行"):
-                short_b = "交行"
-            elif b_full.startswith("招商银行"):
-                short_b = "招行"
-            elif b_full.startswith("中信银行"):
-                short_b = "中信行"
-            elif b_full.startswith("中国光大银行") or b_full.startswith("光大银行"):
-                short_b = "光大行"
-            elif b_full.startswith("中国民生银行") or b_full.startswith("民生银行"):
-                short_b = "民生行"
-            elif b_full.startswith("中国平安银行") or b_full.startswith("平安银行"):
-                short_b = "平安行"
-            elif b_full.startswith("上海浦东发展银行") or b_full.startswith("浦发银行"):
-                short_b = "浦发行"
-            elif b_full.startswith("中国邮政储蓄银行") or b_full.startswith("邮政储蓄银行"):
-                short_b = "邮储行"
-            elif b_full.startswith("兴业银行"):
-                short_b = "兴业行"
-            elif b_full.startswith("华夏银行"):
-                short_b = "华夏行"
-            elif b_full.startswith("汇丰银行"):
-                short_b = "汇丰行"
-            elif b_full.startswith("河北银行"):
-                short_b = "河北行"
-            else:
-                short_b = (
-                    b_full.replace("中国", "")
-                    .replace("股份有限公司", "")
-                    .replace("有限责任公司", "")
-                    .replace("银行", "行")
-                )
-            info = bank_info.setdefault(short_b, {"count": 0, "last_swipe": None, "full_names": set()})
+            short = self._bank_short_name(b_full)
+            info = bank_info.setdefault(
+                short, {"short": short, "count": 0, "last_swipe": None, "full_names": set()}
+            )
             info["count"] += 1
             info["full_names"].add(b_full)
             last = str(c.get("pos_last_swipe_at") or "").strip()
-            if last:
-                if info["last_swipe"] is None or last > info["last_swipe"]:
-                    info["last_swipe"] = last
+            if last and (info["last_swipe"] is None or last > info["last_swipe"]):
+                info["last_swipe"] = last
+        out: list[dict[str, Any]] = []
+        for info in bank_info.values():
+            last = info["last_swipe"] or ""
+            if len(last) >= 10 and last[4] == "-" and last[7] == "-":
+                date_str = last[5:10]
+            else:
+                date_str = last[:10] if last else "从未"
+            out.append(
+                {
+                    "short": info["short"],
+                    "count": info["count"],
+                    "date": date_str,
+                    "full_names": sorted(info["full_names"], key=len),
+                }
+            )
+        return sorted(out, key=lambda x: -x["count"])
 
-        # 检查当前是否有银行处于激活搜索状态
-        any_bank_active = False
-        sorted_banks = sorted(bank_info.keys(), key=lambda k: -bank_info[k]["count"])
-        for short_b in sorted_banks:
-            info = bank_info[short_b]
-            for bf in info["full_names"]:
-                if bf in q_text or (q_text in bf and bool(q_text)):
-                    any_bank_active = True
-                    break
-            if any_bank_active:
-                break
-
-        # 1. 首个 Chip：「全部银行」
-        all_active = not any_bank_active
-        bg_all = MAC["accent"] if all_active else MAC["fill"]
-        fg_all = "#FFFFFF" if all_active else MAC["text"]
-        bd_all = MAC["accent"] if all_active else MAC["border_soft"]
-
-        chip_all = tk.Frame(
+    def _render_bank_chips_inner(self) -> None:
+        """发卡银行入口收敛为单行：点开 Toplevel 多选面板，不占高级筛选多行。"""
+        if not hasattr(self, "bank_chip_host"):
+            return
+        for w in list(self.bank_chip_host.winfo_children()):
+            w.destroy()
+        self._bank_chip_widgets: list[tk.Widget] = []
+        banks = self._bank_catalog()
+        selected = getattr(self, "selected_banks", set())
+        if not selected:
+            text = f"发卡银行 · 全部银行（{len(banks)} 家）  ▾"
+        else:
+            names = [b["short"] for b in banks if b["full_names"][0] in selected]
+            text = f"发卡银行 · 已选 {len(selected)} 家：{'、'.join(names[:3])}{'…' if len(names) > 3 else ''}  ▾"
+        btn = tk.Label(
             self.bank_chip_host,
-            bg=bg_all,
-            highlightbackground=bd_all,
+            text=text,
+            font=ui_font(9),
+            fg=MAC["accent"] if selected else MAC["text"],
+            bg=MAC["accent_soft"] if selected else MAC["fill"],
+            highlightbackground=MAC["accent"] if selected else MAC["border_soft"],
             highlightthickness=1,
             padx=10,
             pady=4,
+            anchor="w",
             cursor="hand2",
         )
-        chip_all.pack(side="left", padx=(0, 6))
-        lbl_all = tk.Label(
-            chip_all,
-            text="全部银行",
-            font=ui_font(9, "bold" if all_active else "normal"),
-            fg=fg_all,
-            bg=bg_all,
-            cursor="hand2",
-        )
-        lbl_all.pack(pady=4)
+        btn.pack(side="left")
+        btn.bind("<Button-1>", lambda _e: self._open_bank_picker())
+        self._bank_chip_widgets.append(btn)
 
-        def on_all_banks_click(_e: Any = None) -> None:
-            self.search_var.set("")
+    def _open_bank_picker(self) -> None:
+        """发卡银行多选面板：可连续点选多家，即时刷新结果，不占主界面高度。"""
+        picker = getattr(self, "_bank_picker", None)
+        if picker is not None and picker.winfo_exists():
+            picker.lift()
+            return
+        top = tk.Toplevel(self)
+        top.title("选择发卡银行")
+        top.configure(bg=MAC["card"])
+        top.transient(self)
+        top.resizable(False, False)
+        self._bank_picker = top
+        top.bind("<Destroy>", lambda _e: setattr(self, "_bank_picker", None))
+
+        holder = tk.Frame(top, bg=MAC["card"])
+        holder.pack(fill="both", expand=True, padx=12, pady=12)
+        head = tk.Frame(holder, bg=MAC["card"])
+        head.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            head, text="发卡银行（可多选）", font=ui_font(11, "bold"), fg=MAC["text"], bg=MAC["card"]
+        ).pack(side="left")
+
+        def apply_banks(new_selection: set[str]) -> None:
+            self.selected_banks = new_selection
             self._render_bank_chips()
+            self._update_filter_summary()
+            self._render_results()
+            self._update_detail()
+            self._update_submit_state()
 
-        chip_all.bind("<Button-1>", on_all_banks_click)
-        lbl_all.bind("<Button-1>", on_all_banks_click)
-        self._bank_chip_widgets.append(chip_all)
+        ttk.Button(
+            head, text="完成", style="Ghost.TButton", command=top.destroy
+        ).pack(side="right")
+        ttk.Button(
+            head,
+            text="全部银行",
+            style="Ghost.TButton",
+            command=lambda: (apply_banks(set()), top.destroy()),
+        ).pack(side="right", padx=(0, 6))
 
-        # 2. 各银行 Chips
-        for short_b in sorted_banks:
-            info = bank_info[short_b]
-            last_swipe = info["last_swipe"]
-            # 格式化日期：提取 MM-DD，如 10-12
-            if last_swipe:
-                date_part = last_swipe[:10]
-                if len(date_part) == 10 and date_part[4] == "-" and date_part[7] == "-":
-                    date_str = date_part[5:]
-                else:
-                    date_str = date_part
-            else:
-                date_str = "从未"
-
-            b_full = min(info["full_names"], key=len)
-            is_active = b_full in q_text or (q_text in b_full and bool(q_text))
-
-            # 保持银行 Chip 纯净导航筛选风格（不加红黄污染）
-            bg = MAC["accent"] if is_active else MAC["fill"]
-            fg = "#FFFFFF" if is_active else MAC["text"]
-            fg_sub = "#DDEEFF" if is_active else MAC["text_tertiary"]
-            bd_color = MAC["accent"] if is_active else MAC["border_soft"]
-            date_display = date_str
-
-            chip = tk.Frame(
-                self.bank_chip_host,
+        banks = self._bank_catalog()
+        cols = 3
+        body = tk.Frame(holder, bg=MAC["card"])
+        body.pack(fill="both", expand=True)
+        for idx, b in enumerate(banks):
+            names = set(b["full_names"])
+            chosen = bool(self.selected_banks & names)
+            bg = MAC["accent_soft"] if chosen else MAC["card"]
+            cell = tk.Frame(
+                body,
                 bg=bg,
-                highlightbackground=bd_color,
+                highlightbackground=MAC["accent"] if chosen else MAC["border"],
                 highlightthickness=1,
                 padx=8,
-                pady=2,
+                pady=5,
                 cursor="hand2",
             )
-            chip.pack(side="left", padx=(0, 5))
-
-            lbl_name = tk.Label(
-                chip,
-                text=short_b,
+            cell.grid(row=1 + idx // cols, column=idx % cols, padx=4, pady=4, sticky="ew")
+            body.grid_columnconfigure(idx % cols, weight=1, uniform="bank_cell")
+            row1 = tk.Frame(cell, bg=bg)
+            row1.pack(fill="x")
+            tk.Label(
+                row1,
+                text=("✓ " if chosen else "") + b["short"],
                 font=ui_font(9, "bold"),
-                fg=fg,
+                fg=MAC["accent"] if chosen else MAC["text"],
                 bg=bg,
-                justify="center",
-                cursor="hand2",
-            )
-            lbl_name.pack()
-            lbl_date = tk.Label(
-                chip,
-                text=date_display,
-                font=ui_font(8),
-                fg=fg_sub,
-                bg=bg,
-                justify="center",
-                cursor="hand2",
-            )
-            lbl_date.pack()
+            ).pack(side="left")
+            tk.Label(row1, text=f"{b['count']}张", font=ui_font(8), fg=MAC["text_tertiary"], bg=bg).pack(side="right")
+            tk.Label(
+                cell, text=f"最后消费 {b['date']}", font=ui_font(8), fg=MAC["text_secondary"], bg=bg, anchor="w"
+            ).pack(fill="x")
 
-            def make_click_handler(target_full: str):
-                return lambda _e: self._on_quick_bank_tag(target_full)
+            def toggle(_e: Any = None, group: set[str] = names) -> None:
+                cur = set(self.selected_banks)
+                if cur & group:
+                    cur -= group
+                else:
+                    cur |= group
+                top.destroy()
+                apply_banks(cur)
+                self._open_bank_picker()
 
-            def make_rc_handler(target_full: str, target_short: str):
-                return lambda e: self._on_bank_chip_right_click(e, target_full, target_short)
+            for w in (cell, *cell.winfo_children()):
+                w.bind("<Button-1>", toggle)
 
-            cb = make_click_handler(b_full)
-            rc = make_rc_handler(b_full, short_b)
-
-            for w in (chip, lbl_name, lbl_date):
-                w.bind("<Button-1>", cb)
-                w.bind("<Button-3>", rc)
-                w.bind("<Button-2>", rc)
-
-            self._bank_chip_widgets.append(chip)
+        top.update_idletasks()
+        x = min(max(self.winfo_rootx() + 40, 0), self.winfo_screenwidth() - top.winfo_reqwidth() - 20)
+        y = min(max(self.winfo_rooty() + 80, 0), self.winfo_screenheight() - top.winfo_reqheight() - 20)
+        top.geometry(f"+{x}+{y}")
 
     def _on_bank_chip_right_click(self, event: tk.Event, bank_full: str, bank_short: str) -> None:
         """右键点击发卡银行 Chip：快速过滤查看该银行卡片。"""
@@ -1796,10 +1915,12 @@ class SingleSwipeApp(tk.Tk):
                 self.brand_chip_row,
                 text=brand,
                 font=ui_font(9, "bold" if selected else "normal"),
-                fg="#FFFFFF" if selected else MAC["text"],
-                bg=MAC["accent"] if selected else MAC["fill"],
+                fg="#FFFFFF" if selected else MAC["text_secondary"],
+                bg=MAC["accent"] if selected else MAC["card"],
+                highlightbackground=MAC["accent"] if selected else MAC["border"],
+                highlightthickness=1,
                 padx=10,
-                pady=4,
+                pady=3,
                 cursor="hand2",
             )
             btn.pack(side="left", padx=(0, 6))
@@ -1863,6 +1984,17 @@ class SingleSwipeApp(tk.Tk):
     def _on_pos_canvas_configure(self, event: tk.Event) -> None:
         self._resize_pos_board(int(event.width))
 
+    def _on_pos_xscroll(self, lo: str, hi: str) -> None:
+        """仅当磁贴超出画布宽度时显示滚动条，避免常驻一条灰色 3D 滚动条。"""
+        try:
+            overflow = float(hi) < 0.999
+            if overflow and not self.pos_scroll.winfo_manager():
+                self.pos_scroll.pack(side="bottom", fill="x", pady=(0, 2))
+            elif not overflow and self.pos_scroll.winfo_manager():
+                self.pos_scroll.pack_forget()
+        except (ValueError, tk.TclError):
+            pass
+
     def _resize_pos_board(self, canvas_width: int | None = None) -> None:
         if not hasattr(self, "pos_canvas") or not hasattr(self, "pos_board"):
             return
@@ -1924,7 +2056,7 @@ class SingleSwipeApp(tk.Tk):
 
         # 单行排列；机器多时由横向滚动条承载，不再换成多行。
         mosaic = tk.Frame(self.pos_board, bg=MAC["card"])
-        mosaic.pack(fill="both", expand=True)
+        mosaic.pack(fill="x")
         for idx, pos in enumerate(machines):
             self._build_pos_tile(mosaic, pos, 0, idx, len(machines))
         self.pos_board.update_idletasks()
@@ -1935,8 +2067,9 @@ class SingleSwipeApp(tk.Tk):
     ) -> None:
         pos_id = int(pos["id"])
         selected = self.selected_pos_id == pos_id
-        bg, border = self._machine_colors(pos.get("appearance"))
-        border = MAC["accent"] if selected else border
+        _, machine_border = self._machine_colors(pos.get("appearance"))
+        bg = MAC["accent_soft"] if selected else MAC["card"]
+        border = MAC["accent"] if selected else MAC["border"]
         bd = 2 if selected else 1
 
         name = str(pos.get("name") or f"POS#{pos_id}")
@@ -1949,11 +2082,17 @@ class SingleSwipeApp(tk.Tk):
         today_pos_data = getattr(self, "_today_swipes_cache", {}).get("by_pos_map", {}).get(pos_id)
         today_count = today_pos_data.get("total_swipes", 0) if today_pos_data else 0
 
-        tile = tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=bd, padx=8, pady=5)
-        tile.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
-        parent.grid_columnconfigure(col, weight=1, minsize=120, uniform="pos_tile")
+        tile = tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=bd, padx=8, pady=4)
+        tile.grid(row=row, column=col, padx=4, pady=4, sticky="nw")
+        parent.grid_columnconfigure(col, weight=0, minsize=220)
 
-        name_row = tk.Frame(tile, bg=bg)
+        # 左侧细色条保留机器 appearance 语义，未选中保持白底以免整排发蓝
+        stripe = tk.Frame(tile, bg=MAC["accent"] if selected else machine_border, width=3)
+        stripe.pack(side="left", fill="y", padx=(0, 7), pady=1)
+        body = tk.Frame(tile, bg=bg)
+        body.pack(side="left", fill="both", expand=True)
+
+        name_row = tk.Frame(body, bg=bg)
         name_row.pack(fill="x")
 
         lbl_name = tk.Label(
@@ -1979,15 +2118,15 @@ class SingleSwipeApp(tk.Tk):
             )
             lbl_today.pack(side="right")
 
-        lbl_meta = tk.Label(tile, text=line2[:20], font=ui_font(8), fg=MAC["text_secondary"], bg=bg, anchor="w")
+        lbl_meta = tk.Label(body, text=line2[:20], font=ui_font(8), fg=MAC["text_secondary"], bg=bg, anchor="w")
         lbl_meta.pack(fill="x")
-        lbl_acc = tk.Label(tile, text=f"结算: {settle[:14]}", font=ui_font(8), fg=MAC["text_secondary"], bg=bg, anchor="w")
+        lbl_acc = tk.Label(body, text=f"结算: {settle[:14]}", font=ui_font(8), fg=MAC["text_secondary"], bg=bg, anchor="w")
         lbl_acc.pack(fill="x")
 
         def on_click(_e: Any = None, pid: int = pos_id) -> None:
             self._select_pos(pid)
 
-        bind_widgets = [tile, name_row, lbl_name, lbl_meta, lbl_acc]
+        bind_widgets = [tile, stripe, body, name_row, lbl_name, lbl_meta, lbl_acc]
         if lbl_today is not None:
             bind_widgets.append(lbl_today)
         for w in bind_widgets:
@@ -2237,6 +2376,7 @@ class SingleSwipeApp(tk.Tk):
 
     def _clear_search(self) -> None:
         self.search_var.set("")
+        self.selected_banks = set()
         self._show_all = False
         self.selected_bill_id = None
         self._render_quick_tags()
@@ -2259,8 +2399,11 @@ class SingleSwipeApp(tk.Tk):
         return card_group_ok(card, self.bill_group_filter.get())
 
     def _matched_cards(self) -> list[dict[str, Any]]:
+        cards = self.cards
+        if self.selected_banks:
+            cards = [c for c in cards if str(c.get("bank_name") or "").strip() in self.selected_banks]
         return filter_and_sort_cards(
-            self.cards,
+            cards,
             self.search_var.get(),
             self._idle_days_threshold(),
             self.bill_group_filter.get(),
@@ -2284,10 +2427,21 @@ class SingleSwipeApp(tk.Tk):
         for iid in self.tree.get_children():
             self.tree.delete(iid)
         self._tree_iids.clear()
+        self._update_filter_summary()
+
+        def _show_empty_hint(show: bool) -> None:
+            hint = getattr(self, "empty_hint", None)
+            if hint is None:
+                return
+            if show and not hint.winfo_manager():
+                hint.place(relx=0.5, rely=0.28, anchor="center")
+            elif not show and hint.winfo_manager():
+                hint.place_forget()
 
         if self.selected_pos_id is None:
-            self._set_result_title("请先完成步骤 1：选机器")
+            self._set_result_title("先在上方选一台 POS")
             self.summary_var.set("")
+            _show_empty_hint(True)
             self._update_submit_state()
             return
 
@@ -2297,11 +2451,12 @@ class SingleSwipeApp(tk.Tk):
         show_all = getattr(self, "_show_all", False)
         matched = self._matched_cards()
 
-        # 无空闲筛选、无关键字、未开启「全部显示」时：不刷全表，防误点
-        if not idle_on and not query and not show_all:
-            self._set_result_title("步骤 2：输入尾号 / 卡名，或选「该机未消费」")
+        # 无空闲筛选、无关键字、未选银行、未开启「全部显示」时：不刷全表，防误点
+        if not idle_on and not query and not show_all and not self.selected_banks:
+            self._set_result_title("输入尾号 / 卡名开始找卡")
             self.summary_var.set(f"库内 {len(self.cards)} 张")
             self.selected_bill_id = None
+            _show_empty_hint(True)
             self._update_detail()
             self._update_submit_state()
             return
@@ -2348,15 +2503,17 @@ class SingleSwipeApp(tk.Tk):
                     c_no = str(all_nos[0])
                 if ">" in c_no:
                     c_no = c_no.split(">")[-1].strip()
-                if c_no:
-                    if c_no.isdigit():
-                        card_no_display = " ".join([c_no[i:i+4] for i in range(0, len(c_no), 4)])
-                    else:
-                        card_no_display = c_no
-                    if len(all_nos) > 1:
-                        card_no_display += "…"
+                masked = str(card.get("card_no_masked") or "").strip()
+                if masked:
+                    card_no_display = masked
+                elif c_no.isdigit() and len(c_no) >= 12:
+                    card_no_display = f"{c_no[:4]} **** **** {c_no[-4:]}"
+                elif c_no:
+                    card_no_display = " ".join([c_no[i:i+4] for i in range(0, len(c_no), 4)])
                 else:
                     card_no_display = "-"
+                if len(all_nos) > 1:
+                    card_no_display += "…"
 
                 gtag = f"G{int(card.get('bill_group') or 1)}"
                 p_name = str(card.get("person_name") or "").strip()
@@ -2393,17 +2550,15 @@ class SingleSwipeApp(tk.Tk):
                 else:
                     base_status = STATUS_LABELS.get(status, status)
 
+                bank_display = b_name
                 if p_fund == "no_money":
-                    bank_display = b_name
                     status_display = f"🔴 没钱 · {base_status}"
                     row_tags = (status, "no_money")
                 elif p_fund == "under_2k":
-                    bank_display = b_name
                     status_display = f"🟡 低于2K · {base_status}"
                     row_tags = (status, "under_2k")
                 else:
-                    bank_display = b_name
-                    status_display = base_status
+                    status_display = f"● {base_status}"
                     if status == "repaid" and repay_kind == "minimum":
                         row_tags = (status, "repaid_minimum")
                     else:
@@ -2427,6 +2582,7 @@ class SingleSwipeApp(tk.Tk):
                 )
                 self._tree_iids[iid] = bill_id
 
+        _show_empty_hint(not matched)
         g_label = self.bill_group_filter.get()
         g_txt = f" G{g_label}" if g_label != "all" else ""
         if idle_on:
@@ -2524,7 +2680,15 @@ class SingleSwipeApp(tk.Tk):
         try:
             font = tkfont.Font(font=label.cget("font"))
             line_h = max(1, int(font.metrics("linespace")))
-            avail = int(self.detail_container.winfo_height())
+            # 右侧面板从上到下排布，详情可用高度 = 面板高 - 预览/按钮/间距占用
+            panel_h = int(self.action_panel.winfo_height())
+            used_h = (
+                int(self.preview_head.winfo_height())
+                + int(self.preview_shell.winfo_height())
+                + int(self.panel_actions.winfo_height())
+                + 40
+            )
+            avail = max(0, panel_h - used_h)
             wrap = int(float(label.cget("wraplength") or 0)) or 10 ** 6
         except (tk.TclError, ValueError):
             self.detail_var.set("\n".join(lines))
@@ -2558,7 +2722,7 @@ class SingleSwipeApp(tk.Tk):
         if not card:
             if hasattr(self, "preview_title"):
                 self.preview_title.configure(text="尚未选卡")
-                self.preview_sub.configure(text="先选机器，再搜索或筛选卡片")
+                self.preview_sub.configure(text="选机器后搜卡，点选结果即预览")
                 try:
                     self.preview_shell.configure(bg=MAC["accent_soft"])
                     for w in self.preview_shell.winfo_children():
@@ -2570,11 +2734,9 @@ class SingleSwipeApp(tk.Tk):
                     pass
             self._set_detail_lines(
                 [
-                    "操作提示",
-                    "· 输入尾号 / 卡名即时检索",
-                    "· 或用「该机未消费」筛出久未刷的卡",
-                    "· 点选一行后点「确认记消费」",
-                    "· 回车提交 · Esc 清除",
+                    "① 输入尾号 / 卡名检索",
+                    "② 点选结果行",
+                    "③ 确认记消费（⏎）",
                 ]
             )
             self.compact_summary_var.set("未选卡\n输入尾号 / 卡名后选择")
@@ -2689,9 +2851,9 @@ class SingleSwipeApp(tk.Tk):
             self.rename_btn.configure(state="normal" if can_rename else "disabled")
         if hasattr(self, "delete_btn"):
             if self._selected_card() is not None:
-                self.delete_btn.configure(state="normal", text="🗑️ 删除账单")
+                self.delete_btn.configure(state="normal", text="删除账单")
             else:
-                self.delete_btn.configure(state="disabled", text="🗑️ 删除账单")
+                self.delete_btn.configure(state="disabled", text="删除账单")
         btn = getattr(self, "fund_status_btn", None) or getattr(self, "bank_fund_btn", None)
         if btn is not None:
             card = self._selected_card()
